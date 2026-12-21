@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shared",
+    "crates/db",
+    "crates/core",
+    "crates/bot",
+    "crates/api",
+    "crates/workers",
+    "crates/server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Interne Crates
+shared = { path = "crates/shared" }
+db = { path = "crates/db" }
+core = { path = "crates/core" }
+bot = { path = "crates/bot" }
+api = { path = "crates/api" }
+workers = { path = "crates/workers" }
+
+# Asynchrone Runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+
+# Discord
+poise = "0.7"
+
+# Web
+axum = "0.8"
+
+# Datenbank
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "sqlite",
+    "migrate",
+    "macros",
+    "uuid",
+    "time",
+    "json",
+] }
+
+# Serialisierung
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Sicherheit / Konfiguration
+secrecy = { version = "0.8", features = ["serde"] }
+dotenvy = "0.15"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.release]
+lto = "thin"
+strip = true

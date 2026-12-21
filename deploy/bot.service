@@ -1,0 +1,30 @@
+[Unit]
+Description=Multi-Guild Discord Bot with Admin Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=discordbot
+Group=discordbot
+WorkingDirectory=/opt/discord-bot
+EnvironmentFile=/etc/discord-bot/config.env
+# Verwaltet /var/lib/discord-bot (hier liegt die SQLite-Datenbank).
+StateDirectory=discord-bot
+ExecStart=/opt/discord-bot/bin/discord-bot
+Restart=on-failure
+RestartSec=5s
+# Sauberes Herunterfahren
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+# Härtung
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/discord-bot/backups /var/lib/discord-bot
+# Limits
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
