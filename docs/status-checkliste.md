@@ -100,13 +100,13 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 ## 4. Enterprise-Ticketsystem
 
 > DB-Schema + Repository stehen (`db::tickets` ✓). Top-Level-Commands
-> `/setup`, `/close`, `/add`, `/remove`, `/priority`, `/note`
+> `/setup`, `/close`, `/add`, `/remove`, `/priority`, `/note`, `/ticket team`
 > (`crates/bot/src/commands/tickets.rs`);
 > die Button-Handler (`ticket_open:`, `ticket_claim:`, `ticket_close:`) sind
 > zentral in `crates/bot/src/events.rs` verdrahtet.
 
 - [x] **Mehrere Ticketkategorien** — `/setup` + Button-Handler (`ticket_open:<category_id>` in `events.rs`: Kanal-Erstellung mit Permissions, `create_ticket`, ephemere Antwort) ✓
-- [~] **Team-Zuweisung mit Berechtigungen** — Berechtigungs-Check bei Claim/Close ✓ (Ersteller, Guild-Admin oder Kategorie-Team via `ticket_may_act`); Team-Zuweisungs-Commands fehlen (`create_team`/`add_team_member` ✓ in DB)
+- [x] **Team-Zuweisung mit Berechtigungen** — `/ticket team create|add|remove|list` (nur Guild-Admins); Berechtigungs-Check bei Claim/Close/priority/Note via `ticket_may_act` ✓; DB: `list_teams`/`remove_team_member` neu ✓
 - [x] **Claim-System** — 🙋-Button pro Ticket: setzt `claimed` + `assigned_to` + `claimed_at` (via `set_status`), Doppel-Claim-Schutz, Kanal-Ankündigung ✓
 - [x] **Prioritäten** — `/ticket priority <low|medium|high|urgent>` (Berechtigungs-Check via `ticket_may_act`) ✓
 - [x] **Interne Team-Notizen** — `/ticket note [text]` (speichern bzw. auflisten) mit Sichtbarkeitsfilter: nur Team/Admin, Ersteller ausgeschlossen ✓; `list_notes`-Signatur-Fix (4-Tuple → 3-Tuple) in `db` + `api`
@@ -163,11 +163,11 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 | 1. Multi-Guild & Architektur | 3 | 3 | 0 |
 | 2. Moderation & Sicherheit | 4 | 4 | 0 |
 | 3. Community & Voice | 6 | 1 | 1 |
-| 4. Ticketsystem | 5 | 1 | 3 |
+| 4. Ticketsystem | 6 | 0 | 3 |
 | 5. Dashboard & i18n | 0 | 0 | 7 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
 | 7. DB, Monitoring & Ops | 3 | 6 | 1 |
-| **Gesamt** | **23** | **19** | **14** |
+| **Gesamt** | **24** | **18** | **14** |
 
 > Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
 > unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen

@@ -277,3 +277,159 @@ pub async fn note(
     }
     Ok(())
 }
+/// Subcommand group: manage ticket support teams (`ticket_team`).
+#[poise::command(
+    slash_command,
+    prefix_command,
+    subcommands("team_create", "team_add", "team_remove", "team_list"),
+    rename = "team",
+    guild_only,
+    required_permissions = "ADMINISTRATOR",
+    description_localized("de", "Ticket-Teams verwalten"),
+    description_localized("en-US", "Manage ticket teams")
+)]
+pub async fn team(ctx: Context<'_>) -> Result<(), Error> {
+    let _ = ctx;
+    Ok(())
+}
+
+/// Looks up a team of the current guild by (case-insensitive) name.
+async fn find_team(ctx: &Context<'_>, name: &str) -> Result<db::tickets::Team, Error> {
+    let gid = ctx
+        .guild_id()
+        .map(|g| i64::try_from(g.get()).unwrap_or(0))
+        .ok_or_else(|| AppError::Forbidden("this command only works in servers".into()))?;
+    db::tickets::list_teams(&ctx.data().pool, gid)
+        .await?
+        .into_iter()
+        .find(|t| t.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| AppError::NotFound(format!("no team named '{name}'")))
+}
+
+/// Creates a new support team.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "create",
+    description_localized("de", "Neues Ticket-Team anlegen"),
+    description_localized("en-US", "Create a new ticket team")
+)]
+pub async fn team_create(
+    ctx: Context<'_>,
+    #[description = "Team-Name"] name: String,
+) -> Result<(), Error> {
+    let gid = ctx
+        .guild_id()
+        .map(|g| i64::try_from(g.get()).unwrap_or(0))
+        .ok_or_else(|| AppError::Forbidden("this command only works in servers".into()))?;
+    let existing = db::tickets::list_teams(&ctx.data().pool, gid).await?;
+    if existing.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+        return Err(AppError::Config(format!(
+            "a team named '{name}' already exists"
+        )));
+    }
+    let id = db::tickets::create_team(&ctx.data().pool, gid, name.trim()).await?;
+    ctx.say(format!("Team **{}** angelegt (ID {id}).", name.trim()))
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-team-create", e))?;
+    Ok(())
+}
+
+/// Adds a user to a support team.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "add",
+    description_localized("de", "Nutzer zu einem Ticket-Team hinzufügen"),
+    description_localized("en-US", "Add a user to a ticket team")
+)]
+pub async fn team_add(
+    ctx: Context<'_>,
+    #[description = "Team-Name"] team: String,
+    #[description = "Nutzer / user"] user: serenity::User,
+) -> Result<(), Error> {
+    let t = find_team(&ctx, &team).await?;
+    db::tickets::add_team_member(
+        &ctx.data().pool,
+        t.id,
+        i64::try_from(user.id.get()).unwrap_or(0),
+    )
+    .await?;
+    ctx.say(format!(
+        "<@{}> wurde zum Team **{}** hinzugefügt.",
+        user.id, t.name
+    ))
+    .await
+    .map_err(|e| AppError::subsystem("bot-ticket-team-add", e))?;
+    Ok(())
+}
+
+/// Removes a user from a support team.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "remove",
+    description_localized("de", "Nutzer aus einem Ticket-Team entfernen"),
+    description_localized("en-US", "Remove a user from a ticket team")
+)]
+pub async fn team_remove(
+    ctx: Context<'_>,
+    #[description = "Team-Name"] team: String,
+    #[description = "Nutzer / user"] user: serenity::User,
+) -> Result<(), Error> {
+    let t = find_team(&ctx, &team).await?;
+    db::tickets::remove_team_member(
+        &ctx.data().pool,
+        t.id,
+        i64::try_from(user.id.get()).unwrap_or(0),
+    )
+    .await?;
+    ctx.say(format!(
+        "<@{}> wurde aus Team **{}** entfernt.",
+        user.id, t.name
+    ))
+    .await
+    .map_err(|e| AppError::subsystem("bot-ticket-team-remove", e))?;
+    Ok(())
+}
+
+/// Lists all teams with their members.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "list",
+    description_localized("de", "Alle Ticket-Teams auflisten"),
+    description_localized("en-US", "List all ticket teams")
+)]
+pub async fn team_list(ctx: Context<'_>) -> Result<(), Error> {
+    let gid = ctx
+        .guild_id()
+        .map(|g| i64::try_from(g.get()).unwrap_or(0))
+        .ok_or_else(|| AppError::Forbidden("this command only works in servers".into()))?;
+    let teams = db::tickets::list_teams(&ctx.data().pool, gid).await?;
+    if teams.is_empty() {
+        ctx.say("Keine Ticket-Teams konfiguriert.")
+            .await
+            .map_err(|e| AppError::subsystem("bot-ticket-team-list", e))?;
+        return Ok(());
+    }
+    let mut lines = vec!["**Ticket-Teams**".to_string()];
+    for t in &teams {
+        let members = db::tickets::list_team_members(&ctx.data().pool, t.id).await?;
+        let names = members
+            .iter()
+            .map(|m| format!("<@{m}>"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = if names.is_empty() {
+            "—".to_string()
+        } else {
+            names
+        };
+        lines.push(format!("• **{}**: {names}", t.name));
+    }
+    ctx.say(lines.join("\n"))
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-team-list", e))?;
+    Ok(())
+}

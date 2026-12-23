@@ -89,6 +89,40 @@ pub async fn list_team_members(pool: &SqlitePool, team_id: i64) -> Result<Vec<i6
     Ok(rows.into_iter().map(|(u,)| u).collect())
 }
 
+/// A ticket-team row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Team {
+    /// Team id.
+    pub id: i64,
+    /// Guild scope.
+    pub guild_id: i64,
+    /// Display name (unique per guild).
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+}
+
+/// Lists the teams of a guild.
+pub async fn list_teams(pool: &SqlitePool, guild_id: i64) -> Result<Vec<Team>> {
+    let rows = sqlx::query_as::<_, Team>(
+        "SELECT id, guild_id, name, description FROM ticket_team WHERE guild_id = ?1 ORDER BY name",
+    )
+    .bind(guild_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Removes a user from a team.
+pub async fn remove_team_member(pool: &SqlitePool, team_id: i64, user_id: i64) -> Result<()> {
+    sqlx::query("DELETE FROM ticket_team_member WHERE team_id = ?1 AND user_id = ?2")
+        .bind(team_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Creates a ticket category; returns its id.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_category(
