@@ -74,6 +74,7 @@ system: api_key / backup / system_info / session
 | `ticket` | `id BIGSERIAL`, `guild_id FK`, `category_id FK`, `number INT`, `channel_id BIGINT UNIQUE`, `creator_id BIGINT`, `status TEXT CHECK(open/claimed/closed)`, `priority TEXT CHECK(low/medium/high/urgent)`, `assigned_to BIGINT NULL`, `subject TEXT`, `claimed_at`, `closed_at`, `closed_by`, `rating SMALLINT NULL CHECK 1..5`, `rating_comment`, `UNIQUE(guild_id, number)` | Nummer pro Guild fortlaufend |
 | `ticket_note` | `id BIGSERIAL`, `ticket_id FK CASCADE`, `author_id`, `content TEXT`, `created_at` | interne Team-Notizen |
 | `ticket_message` | `id BIGSERIAL`, `ticket_id FK CASCADE`, `author_id`, `content TEXT`, `attachments JSONB`, `timestamp` | Rohdaten für Transkript |
+| `ticket_escalation` | `id BIGSERIAL`, `ticket_id FK CASCADE`, `guild_id FK`, `escalated_by`, `reason TEXT`, `status TEXT CHECK(open/resolved)`, `resolved_by NULL`, `resolved_at NULL`, `created_at` | Eskalations-Audit-Trail (wer, wann, warum) |
 ### 2.5 Community
 
 | Tabelle | Spalten | Hinweise |

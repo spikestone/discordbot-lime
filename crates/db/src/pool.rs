@@ -116,6 +116,7 @@ mod tests {
             "moderation_config",
             "mod_case",
             "ticket",
+            "ticket_escalation",
             "xp_profile",
             "giveaway",
             "security_event",

@@ -62,6 +62,10 @@ pub fn router(state: AppState) -> Router {
         .route("/tickets/status", post(routes::tickets::set_status))
         .route("/tickets/note", post(routes::tickets::add_note))
         .route("/tickets/categories", get(routes::tickets::list_categories))
+        .route(
+            "/tickets/escalations",
+            get(routes::tickets::list_escalations),
+        )
         .route("/tickets/stats", get(routes::tickets::stats))
         .route("/security/status", get(routes::security::status))
         .route("/security/lockdown", post(routes::security::set_lockdown))

@@ -58,7 +58,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
   - Vorhanden: Tabellen (`module`, `moderation_config`, `ticket_*`, `xp_config`, `voice_channel_config`, …) + `/config show|language|modlog|enabled|xp|welcome` (Bot-CRUD ✓)
   - Fehlt: Dashboard-CRUD (Frontend verschoben)
 - [~] **Interaktionen (Slash-Commands, Buttons, Select-Menüs, Modals)**
-  - Vorhanden: 31 Commands (`crates/bot/src/lib.rs`, description_localized de/en-US), Ticket-Buttons (Open/Claim/Close) + Temp-Voice-Handler in `events.rs`, Modal-Handler (`/rate` via poise `Modal`-Derive)
+  - Vorhanden: 32 Commands (`crates/bot/src/lib.rs`, description_localized de/en-US), Ticket-Buttons (Open/Claim/Close) + Temp-Voice-Handler in `events.rs`, Modal-Handler (`/rate` via poise `Modal`-Derive)
   - Fehlt: Select-Menü-Handler (verschoben zum Dashboard-Zug)
 - [x] **Modularer Monolith**
   - Workspace-Crates mit klaren Grenzen: `shared` (Config/Errors) → `db` (Pool/Migrationen) → `core` (Domain) → `workers` (Jobs) → `bot` (Discord) → `api` (HTTP) → `server` (Koordinator). Keine Microservices.
@@ -101,7 +101,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 
 > DB-Schema + Repository stehen (`db::tickets` ✓). Top-Level-Commands
 > `/setup`, `/close`, `/add`, `/remove`, `/priority`, `/note`, `/rate`,
-> `/ticket team` (`crates/bot/src/commands/tickets.rs`);
+> `/ticket team`, `/escalate` (`crates/bot/src/commands/tickets.rs`);
 > die Button-Handler (`ticket_open:`, `ticket_claim:`, `ticket_close:`) sind
 > zentral in `crates/bot/src/events.rs` verdrahtet.
 
@@ -113,7 +113,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [x] **Ticket-Transkripte** — Nachrichten werden in `ticket_message` mitgeloggt ✓; Markdown-Generator (`crates/bot/src/transcript.rs`, 2 Unit-Tests ✓) wird bei Button- und `/close` generiert, in `ticket_transcript` gespeichert und an den Mod-Log-Kanal gesendet; DB: `list_messages` neu ✓
 - [x] **Bewertungen & Ticket-Statistiken** — `/rate`-Modal (poise `Modal`-Derive, 1-5 Sterne + optionaler Kommentar, nur Ersteller) → `set_rating`; Aggregation `db::tickets::rating_summary` + API `GET /tickets/stats` ✓
 - [x] **Automatisches Schließen** — `auto_close_tickets_loop` (Worker, 5-Minuten-Takt) + `list_auto_close_candidates` ✓
-- [ ] **Eskalationssystem** — Fehlt: weder Schema noch Code; Migration nötig (z. B. `ticket_escalation`)
+- [x] **Eskalationssystem** — Migration `0003_ticket_escalation.sql` (`ticket_escalation`, open/resolved + Audit-Felder); `/escalate create|list|resolve` (Create: Ersteller/Team via `ticket_may_act`, Ping an zugewiesenen Mod + Kategorie-Team, Mod-Log-Notice; List/Resolve: Team/Admin via `is_support`); DB: `create_escalation`/`get_escalation`/`list_escalations`/`resolve_escalation`; API `GET /tickets/escalations` ✓
 ## 5. Web-Dashboard & Mehrsprachigkeit
 
 > **Auf eigenen Zug verschoben** (Entscheidung 23.12.): Die REST-API ist komplett
@@ -163,11 +163,11 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 | 1. Multi-Guild & Architektur | 3 | 3 | 0 |
 | 2. Moderation & Sicherheit | 4 | 4 | 0 |
 | 3. Community & Voice | 6 | 1 | 1 |
-| 4. Ticketsystem | 8 | 0 | 1 |
+| 4. Ticketsystem | 9 | 0 | 0 |
 | 5. Dashboard & i18n | 0 | 0 | 7 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
 | 7. DB, Monitoring & Ops | 3 | 6 | 1 |
-| **Gesamt** | **26** | **18** | **12** |
+| **Gesamt** | **27** | **18** | **11** |
 
 > Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
 > unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen

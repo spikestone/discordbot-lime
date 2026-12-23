@@ -181,6 +181,39 @@ pub async fn list_categories(
     })).collect::<Vec<_>>() })))
 }
 
+/// GET /api/v1/tickets/escalations?guild_id=&status= — escalation list.
+pub async fn list_escalations(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<EscalationQuery>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, q.guild_id).await?;
+    if !user.has("tickets.view", &perms) {
+        return Err(AppError::Forbidden("missing permission".into()));
+    }
+    let escs = db::tickets::list_escalations(&state.pool, q.guild_id, q.status.as_deref()).await?;
+    Ok(Json(json!({ "escalations": escs.iter().map(|e| json!({
+        "id": e.id,
+        "ticket_id": e.ticket_id,
+        "escalated_by": e.escalated_by,
+        "reason": e.reason,
+        "status": e.status,
+        "resolved_by": e.resolved_by,
+        "resolved_at": e.resolved_at,
+        "created_at": e.created_at,
+    })).collect::<Vec<_>>() })))
+}
+
+/// Escalation list query.
+#[derive(Debug, Deserialize)]
+pub struct EscalationQuery {
+    /// Guild scope.
+    pub guild_id: i64,
+    /// Optional status filter (`open`|`resolved`).
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
 /// GET /api/v1/tickets/stats?guild_id= — rating aggregation.
 pub async fn stats(
     State(state): State<AppState>,

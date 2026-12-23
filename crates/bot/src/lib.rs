@@ -84,6 +84,7 @@ pub fn build_framework(
                 commands::tickets::note(),
                 commands::tickets::team(),
                 commands::tickets::rate(),
+                commands::tickets::escalate(),
                 commands::voice::voice(),
                 commands::owner::approve(),
             ],
@@ -180,9 +181,10 @@ mod tests {
             .iter()
             .map(|command| &command.name[..])
             .collect();
-        assert_eq!(names.len(), 31);
+        assert_eq!(names.len(), 32);
         for expected in [
             "ping", "warn", "kick", "setup", "approve", "welcome", "roles", "automod", "voice",
+            "escalate",
         ] {
             assert!(names.contains(&expected), "missing command: {expected}");
         }

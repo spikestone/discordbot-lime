@@ -442,3 +442,98 @@ pub async fn list_auto_close_candidates(pool: &SqlitePool) -> Result<Vec<Ticket>
     .await?;
     Ok(rows)
 }
+
+/// A ticket-escalation row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Escalation {
+    /// Escalation id.
+    pub id: i64,
+    /// Ticket it belongs to.
+    pub ticket_id: i64,
+    /// Guild scope.
+    pub guild_id: i64,
+    /// Who escalated.
+    pub escalated_by: i64,
+    /// Why it was escalated.
+    pub reason: String,
+    /// `open` | `resolved`.
+    pub status: String,
+    /// Resolver snowflake.
+    pub resolved_by: Option<i64>,
+    /// ISO-8601 resolve time.
+    pub resolved_at: Option<String>,
+    /// ISO-8601 creation time.
+    pub created_at: String,
+}
+
+/// Records a new escalation; returns its id.
+pub async fn create_escalation(
+    pool: &SqlitePool,
+    ticket_id: i64,
+    guild_id: i64,
+    escalated_by: i64,
+    reason: &str,
+) -> Result<i64> {
+    let res = sqlx::query(
+        "INSERT INTO ticket_escalation (ticket_id, guild_id, escalated_by, reason)
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(ticket_id)
+    .bind(guild_id)
+    .bind(escalated_by)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// Loads an escalation by id.
+pub async fn get_escalation(pool: &SqlitePool, id: i64) -> Result<Option<Escalation>> {
+    let row = sqlx::query_as::<_, Escalation>("SELECT * FROM ticket_escalation WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row)
+}
+
+/// Lists escalations of a guild, newest first, optionally filtered by status.
+pub async fn list_escalations(
+    pool: &SqlitePool,
+    guild_id: i64,
+    status: Option<&str>,
+) -> Result<Vec<Escalation>> {
+    let rows = match status {
+        Some(s) => sqlx::query_as::<_, Escalation>(
+            "SELECT * FROM ticket_escalation WHERE guild_id = ?1 AND status = ?2 ORDER BY id DESC",
+        )
+        .bind(guild_id)
+        .bind(s)
+        .fetch_all(pool)
+        .await?,
+        None => {
+            sqlx::query_as::<_, Escalation>(
+                "SELECT * FROM ticket_escalation WHERE guild_id = ?1 ORDER BY id DESC",
+            )
+            .bind(guild_id)
+            .fetch_all(pool)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
+/// Marks an escalation resolved (only touches rows that are still open).
+pub async fn resolve_escalation(pool: &SqlitePool, id: i64, resolved_by: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE ticket_escalation
+            SET status = 'resolved',
+                resolved_by = ?2,
+                resolved_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+          WHERE id = ?1 AND status = 'open'",
+    )
+    .bind(id)
+    .bind(resolved_by)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

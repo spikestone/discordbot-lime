@@ -441,6 +441,223 @@ pub async fn team_list(ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Subcommand group: escalate tickets to the support team (`ticket_escalation`).
+#[poise::command(
+    slash_command,
+    prefix_command,
+    subcommands("esc_create", "esc_list", "esc_resolve"),
+    rename = "escalate",
+    guild_only,
+    description_localized("de", "Ticket-Eskalationen verwalten"),
+    description_localized("en-US", "Manage ticket escalations")
+)]
+pub async fn escalate(ctx: Context<'_>) -> Result<(), Error> {
+    let _ = ctx;
+    Ok(())
+}
+
+/// True when the caller is a guild admin or a member of any ticket team.
+async fn is_support(ctx: &Context<'_>) -> Result<bool, Error> {
+    let gid = guild_id(ctx)?;
+    let uid = i64::try_from(ctx.author().id.get()).unwrap_or(0);
+    let is_admin = ctx
+        .author_member()
+        .await
+        .and_then(|m| m.permissions)
+        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
+    if is_admin {
+        return Ok(true);
+    }
+    for team in db::tickets::list_teams(&ctx.data().pool, gid).await? {
+        if db::tickets::list_team_members(&ctx.data().pool, team.id)
+            .await?
+            .contains(&uid)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Sends a notice to the guild's mod-log channel (best effort).
+async fn log_escalation(ctx: &Context<'_>, gid: i64, text: &str) {
+    let Ok(Some(server)) = db::servers::get(&ctx.data().pool, gid).await else {
+        return;
+    };
+    let Some(channel_id) = server.mod_log_channel_id else {
+        return;
+    };
+    let _ = serenity::ChannelId::new(u64::try_from(channel_id).unwrap_or(0))
+        .send_message(ctx.http(), serenity::CreateMessage::new().content(text))
+        .await;
+}
+
+/// Escalates the current ticket to the support team.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "create",
+    description_localized("de", "Aktuelles Ticket eskalieren"),
+    description_localized("en-US", "Escalate the current ticket")
+)]
+pub async fn esc_create(
+    ctx: Context<'_>,
+    #[description = "Grund / reason"] reason: Option<String>,
+) -> Result<(), Error> {
+    let (ticket, uid) = current_ticket(&ctx).await?;
+    if ticket.status == "closed" {
+        return Err(AppError::Config("this ticket is closed".into()));
+    }
+    let is_admin = ctx
+        .author_member()
+        .await
+        .and_then(|m| m.permissions)
+        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
+    if !crate::events::ticket_may_act(&ctx.data().pool, &ticket, uid, is_admin).await? {
+        return Err(AppError::Forbidden(
+            "only the creator or the support team may escalate".into(),
+        ));
+    }
+    let reason = reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or("Kein Grund angegeben");
+    let id =
+        db::tickets::create_escalation(&ctx.data().pool, ticket.id, ticket.guild_id, uid, reason)
+            .await?;
+    // Ping the assigned moderator and the category's support team (deduped).
+    let mut mentions: Vec<String> = Vec::new();
+    if let Some(assignee) = ticket.assigned_to.filter(|a| *a != uid) {
+        mentions.push(format!("<@{assignee}>"));
+    }
+    if let Some(team_id) = db::tickets::list_categories(&ctx.data().pool, ticket.guild_id)
+        .await?
+        .into_iter()
+        .find(|c| c.id == ticket.category_id)
+        .and_then(|c| c.team_id)
+    {
+        for member in db::tickets::list_team_members(&ctx.data().pool, team_id).await? {
+            if member != uid {
+                let mention = format!("<@{member}>");
+                if !mentions.contains(&mention) {
+                    mentions.push(mention);
+                }
+            }
+        }
+    }
+    let ping = if mentions.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", mentions.join(" "))
+    };
+    ctx.say(format!(
+        "🚨 {ping}Ticket #{} von <@{uid}> eskaliert (Eskalation #{id}): {reason}",
+        ticket.number
+    ))
+    .await
+    .map_err(|e| AppError::subsystem("bot-ticket-escalate", e))?;
+    log_escalation(
+        &ctx,
+        ticket.guild_id,
+        &format!(
+            "🚨 Ticket #{} eskaliert von <@{uid}>: {reason}",
+            ticket.number
+        ),
+    )
+    .await;
+    Ok(())
+}
+/// Lists the open escalations of the guild.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "list",
+    description_localized("de", "Offene Eskalationen anzeigen"),
+    description_localized("en-US", "List open escalations")
+)]
+pub async fn esc_list(ctx: Context<'_>) -> Result<(), Error> {
+    if !is_support(&ctx).await? {
+        return Err(AppError::Forbidden(
+            "only the support team may list escalations".into(),
+        ));
+    }
+    let gid = guild_id(&ctx)?;
+    let escs = db::tickets::list_escalations(&ctx.data().pool, gid, Some("open")).await?;
+    if escs.is_empty() {
+        ctx.say("Keine offenen Eskalationen.")
+            .await
+            .map_err(|e| AppError::subsystem("bot-ticket-escalate-list", e))?;
+        return Ok(());
+    }
+    let mut lines = vec!["**Offene Eskalationen**".to_string()];
+    for e in &escs {
+        let number = db::tickets::get_ticket(&ctx.data().pool, e.ticket_id)
+            .await?
+            .map(|t| t.number)
+            .unwrap_or(0);
+        lines.push(format!(
+            "• #{} (Ticket #{number}, <@{}>, {}): {}",
+            e.id, e.escalated_by, e.created_at, e.reason
+        ));
+    }
+    ctx.say(lines.join("\n"))
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-escalate-list", e))?;
+    Ok(())
+}
+
+/// Marks an escalation resolved and announces it in the ticket channel.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "resolve",
+    description_localized("de", "Eskalation als gelöst markieren"),
+    description_localized("en-US", "Mark an escalation resolved")
+)]
+pub async fn esc_resolve(
+    ctx: Context<'_>,
+    #[description = "Eskalations-ID"] escalation_id: i64,
+) -> Result<(), Error> {
+    let gid = guild_id(&ctx)?;
+    let Some(esc) = db::tickets::get_escalation(&ctx.data().pool, escalation_id).await? else {
+        return Err(AppError::NotFound("escalation not found".into()));
+    };
+    if esc.guild_id != gid {
+        return Err(AppError::Forbidden(
+            "this escalation belongs to another server".into(),
+        ));
+    }
+    if esc.status != "open" {
+        return Err(AppError::Config(
+            "this escalation is already resolved".into(),
+        ));
+    }
+    if !is_support(&ctx).await? {
+        return Err(AppError::Forbidden(
+            "only the support team may resolve escalations".into(),
+        ));
+    }
+    let uid = i64::try_from(ctx.author().id.get()).unwrap_or(0);
+    db::tickets::resolve_escalation(&ctx.data().pool, esc.id, uid).await?;
+    // Best-effort announcement inside the ticket channel.
+    if let Some(ticket) = db::tickets::get_ticket(&ctx.data().pool, esc.ticket_id).await? {
+        let _ = serenity::ChannelId::new(u64::try_from(ticket.channel_id).unwrap_or(0))
+            .send_message(
+                ctx.http(),
+                serenity::CreateMessage::new().content(format!(
+                    "✅ Eskalation #{} von <@{uid}> als gelöst markiert.",
+                    esc.id
+                )),
+            )
+            .await;
+    }
+    ctx.say(format!("Eskalation #{} als gelöst markiert.", esc.id))
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-escalate-resolve", e))?;
+    Ok(())
+}
+
 /// Modal for rating the current ticket (1-5 stars + optional comment).
 #[derive(Debug, poise::Modal)]
 #[name = "Ticket bewerten"]
