@@ -12,12 +12,15 @@ use poise::serenity_prelude as serenity;
 use sqlx::SqlitePool;
 use tracing::info;
 
+use shared::config::Config;
 use shared::error::{AppError, Result};
 
 /// Shared data available to all command handlers.
 pub struct Data {
     /// Database connection pool.
     pub pool: Arc<SqlitePool>,
+    /// Loaded configuration (bot-owner ids, feature flags, …).
+    pub config: Arc<Config>,
 }
 
 /// Error type used by poise command handlers.
@@ -44,7 +47,10 @@ async fn ping(ctx: Context<'_>) -> std::result::Result<(), Error> {
 /// The database pool is captured by the setup closure and handed to every
 /// command invocation via [`Data`].
 #[must_use]
-pub fn build_framework(pool: Arc<SqlitePool>) -> poise::Framework<Data, Error> {
+pub fn build_framework(
+    pool: Arc<SqlitePool>,
+    config: Arc<Config>,
+) -> poise::Framework<Data, Error> {
     poise::Framework::builder()
         .options(poise::FrameworkOptions {
             commands: vec![
@@ -74,17 +80,19 @@ pub fn build_framework(pool: Arc<SqlitePool>) -> poise::Framework<Data, Error> {
                 commands::tickets::add(),
                 commands::tickets::remove(),
                 commands::voice::voice(),
+                commands::owner::approve(),
             ],
             event_handler: |ctx, event| Box::pin(events::handle(ctx, event)),
             ..Default::default()
         })
         .setup(move |ctx, _ready, framework| {
             let pool = Arc::clone(&pool);
+            let config = Arc::clone(&config);
             Box::pin(async move {
                 poise::builtins::register_globally(ctx, &framework.options().commands)
                     .await
                     .map_err(|e| AppError::subsystem("bot-commands", e))?;
-                Ok(Data { pool })
+                Ok(Data { pool, config })
             })
         })
         .build()
@@ -101,7 +109,12 @@ pub fn build_framework(pool: Arc<SqlitePool>) -> poise::Framework<Data, Error> {
 ///
 /// Intended to be spawned as a task; errors are returned for the caller
 /// (the coordinator) to log and report, never silently swallowed.
-pub async fn run(token: &str, pool: Arc<SqlitePool>, privileged_intents: bool) -> Result<()> {
+pub async fn run(
+    token: &str,
+    pool: Arc<SqlitePool>,
+    config: Arc<Config>,
+    privileged_intents: bool,
+) -> Result<()> {
     let mut intents = serenity::GatewayIntents::non_privileged();
     if privileged_intents {
         intents |=
@@ -116,7 +129,7 @@ pub async fn run(token: &str, pool: Arc<SqlitePool>, privileged_intents: bool) -
     }
 
     let mut client = serenity::ClientBuilder::new(token, intents)
-        .framework(build_framework(pool))
+        .framework(build_framework(pool, config))
         .await
         .map_err(|e| AppError::subsystem("bot-client", e))?;
 
@@ -146,18 +159,25 @@ mod tests {
         )
     }
 
+    fn dummy_config() -> Arc<Config> {
+        // `Config::from_env` requires these two; values are irrelevant here.
+        std::env::set_var("DATABASE_URL", "sqlite::memory:");
+        std::env::set_var("DISCORD_TOKEN", "dummy-token");
+        Arc::new(Config::from_env().expect("config builds from dummy env"))
+    }
+
     #[tokio::test]
     async fn framework_builds_with_all_commands() {
-        let framework = build_framework(dummy_pool());
+        let framework = build_framework(dummy_pool(), dummy_config());
         let names: Vec<&str> = framework
             .options()
             .commands
             .iter()
             .map(|command| &command.name[..])
             .collect();
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 27);
         for expected in [
-            "ping", "warn", "kick", "setup", "welcome", "roles", "automod", "voice",
+            "ping", "warn", "kick", "setup", "approve", "welcome", "roles", "automod", "voice",
         ] {
             assert!(names.contains(&expected), "missing command: {expected}");
         }

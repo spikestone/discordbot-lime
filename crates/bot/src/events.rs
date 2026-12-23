@@ -1,7 +1,8 @@
 //! Central gateway event handler.
 //!
-//! - Guild registration on [`serenity::FullEvent::GuildCreate`] (auto-enable,
-//!   the guild owner becomes the dashboard owner).
+//! - Guild registration on [`serenity::FullEvent::GuildCreate`]: new guilds
+//!   start as *pending approval* (`enabled = 0`) and the first configured bot
+//!   owner gets a DM; approval happens via `/approve` or the dashboard API.
 //! - XP awarding with the guild's cooldown setting plus role rewards on
 //!   level-up.
 //! - Welcome messages, auto roles (with account-age gate) and join-rate raid
@@ -10,8 +11,6 @@
 //!   votes (number emojis).
 //! - Auto-mod driven by `moderation_config`: rolling-window anti-spam with
 //!   configurable action, link-whitelist enforcement and lockdown gating.
-//! - Ticket panel buttons (`ticket_open:<category_id>`), because poise 0.7
-//!   has no interactive-component commands.
 //! - Ticket panel buttons (`ticket_open:<category_id>`), because poise 0.7
 //!   has no interactive-component commands.
 //! - Temporary voice channels ([`serenity::FullEvent::VoiceStateUpdate`]):
@@ -24,10 +23,11 @@
 //! Discord Developer Portal); otherwise those paths stay inert.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
+use shared::config::Config;
 use shared::error::AppError;
 use sqlx::SqlitePool;
 
@@ -53,7 +53,9 @@ pub async fn handle(fw: Fw<'_>, event: &serenity::FullEvent) -> Result<(), Error
             tracing::info!("bot ready");
             Ok(())
         }
-        serenity::FullEvent::GuildCreate { guild, .. } => on_guild_create(pool, guild).await,
+        serenity::FullEvent::GuildCreate { guild, .. } => {
+            on_guild_create(pool, &fw.user_data.config, http, guild).await
+        }
         serenity::FullEvent::GuildMemberAddition { new_member } => {
             on_member_join(pool, &fw.serenity_context.cache, http, new_member).await
         }
@@ -74,15 +76,46 @@ pub async fn handle(fw: Fw<'_>, event: &serenity::FullEvent) -> Result<(), Error
     }
 }
 
-/// Registers a newly joined guild and enables it with its owner as the
-/// dashboard owner.
-async fn on_guild_create(pool: &SqlitePool, guild: &serenity::Guild) -> Result<(), Error> {
+/// Registers a newly joined guild as *pending approval* (`enabled = 0`) and
+/// notifies the first configured bot owner, so it can be approved via
+/// `/approve` or the dashboard API.
+async fn on_guild_create(
+    pool: &SqlitePool,
+    config: &Arc<Config>,
+    http: &serenity::Http,
+    guild: &serenity::Guild,
+) -> Result<(), Error> {
     let gid = i64::try_from(guild.id.get()).unwrap_or(0);
     db::servers::register_guild(pool, gid).await?;
-    let owner = Some(i64::try_from(guild.owner_id.get()).unwrap_or(0));
-    db::servers::set_enabled(pool, gid, true, owner).await?;
     db::community::ensure_xp(pool, gid).await?;
+    notify_pending_guild(config, http, guild).await;
+    tracing::info!(guild_id = gid, name = %guild.name, "guild pending approval");
     Ok(())
+}
+
+/// DMs the first configured bot owner about a pending guild (best effort).
+async fn notify_pending_guild(
+    config: &Arc<Config>,
+    http: &serenity::Http,
+    guild: &serenity::Guild,
+) {
+    let Some(&owner) = config.bot_owner_ids.first() else {
+        return;
+    };
+    let text = format!(
+        "**Neuer Server wartet auf Freischaltung:** {} (`{}`)\n\
+         Freischalten mit `/approve {}` oder über die Dashboard-API.",
+        guild.name, guild.id, guild.id
+    );
+    match serenity::UserId::from(owner).create_dm_channel(http).await {
+        Ok(channel) => {
+            let msg = serenity::CreateMessage::new().content(text);
+            if let Err(e) = channel.id.send_message(http, msg).await {
+                tracing::warn!(error = %e, "could not DM bot owner about pending guild");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not open DM channel with bot owner"),
+    }
 }
 
 /// Welcomes new members, grants auto roles and monitors the join rate.

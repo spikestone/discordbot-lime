@@ -86,8 +86,11 @@ async fn run() -> Result<()> {
     let token = config.discord_token.expose_secret().clone();
     let privileged_intents = config.privileged_intents;
     let bot_pool = Arc::clone(&pool);
+    let bot_config = Arc::clone(&config);
     let bot_handle =
-        tokio::spawn(async move { bot::run(&token, bot_pool, privileged_intents).await });
+        tokio::spawn(
+            async move { bot::run(&token, bot_pool, bot_config, privileged_intents).await },
+        );
 
     // Wait for the first fatal failure or the shutdown signal.
     tokio::select! {
