@@ -19,6 +19,18 @@ pub enum AppError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Database error (sqlx).
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+
+    /// Requested resource does not exist (HTTP 404).
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    /// Authenticated but not allowed (HTTP 403).
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
     /// A task or subsystem failed.
     #[error("subsystem error: {context}: {source}")]
     Subsystem {
@@ -39,6 +51,36 @@ impl AppError {
         AppError::Subsystem {
             context,
             source: source.into(),
+        }
+    }
+}
+
+/// HTTP mapping for [`AppError`], available with the `axum` feature.
+#[cfg(feature = "axum")]
+mod axum_impl {
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    use axum::Json;
+    use serde_json::json;
+
+    use super::AppError;
+
+    impl IntoResponse for AppError {
+        fn into_response(self) -> Response {
+            let (status, message) = match self {
+                AppError::Config(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
+                AppError::Io(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                AppError::Db(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
+                AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
+                AppError::Subsystem { context, source } => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{context}: {source}"),
+                ),
+            };
+            // Log the full error server-side; only a safe message goes to clients.
+            tracing::error!(%status, "request failed: {message}");
+            (status, Json(json!({ "error": message }))).into_response()
         }
     }
 }

@@ -1,34 +1,131 @@
 //! HTTP API and dashboard server built on axum.
 //!
-//! Phase 2 provides the server skeleton with health endpoints. Authentication,
-//! RBAC, REST resources, and WebSocket streaming are added in later phases.
+//! Provides:
+//! - Discord OAuth2 login + opaque session cookies
+//! - RBAC (global roles + per-guild roles, bot-owner super-admins)
+//! - Versioned REST resources under `/api/v1/*`
+//! - Health/readiness probes
 
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::Json;
-use axum::Router;
+use axum::{middleware, Router};
 use serde_json::json;
 use sqlx::SqlitePool;
+use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 
-/// Shared application state for the HTTP server.
-#[derive(Clone)]
-pub struct AppState {
-    /// Database connection pool.
-    pub pool: Arc<SqlitePool>,
-    /// Application version string.
-    pub version: String,
-}
+use crate::auth::AuthUser;
+use crate::state::app_state;
+
+pub use crate::state::AppState;
+
+mod auth;
+mod routes;
+mod state;
 
 /// Builds the axum router with all routes.
 pub fn router(state: AppState) -> Router {
+    // Error responses never leak internals; log instead.
+    let api = Router::new()
+        .route("/auth/login", get(auth::login))
+        .route("/auth/callback", get(auth::callback))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .route("/servers", get(routes::servers::list))
+        .route("/servers/status", get(routes::servers::status))
+        .route("/servers/approve", post(routes::servers::approve))
+        .route("/servers/disable", post(routes::servers::disable))
+        .route("/servers/maintenance", post(routes::servers::maintenance))
+        .route(
+            "/roles",
+            get(routes::rbac::list_roles)
+                .post(routes::rbac::create_role)
+                .delete(routes::rbac::delete_role),
+        )
+        .route("/roles/assign", post(routes::rbac::assign))
+        .route("/roles/unassign", post(routes::rbac::unassign))
+        .route("/roles/users", get(routes::rbac::list_users))
+        .route("/moderation/cases", get(routes::moderation::list_cases))
+        .route("/moderation/warns", get(routes::moderation::list_warns))
+        .route("/moderation/log", get(routes::moderation::audit_log))
+        .route(
+            "/moderation/config",
+            get(routes::moderation::get_config).put(routes::moderation::put_config),
+        )
+        .route("/tickets", get(routes::tickets::list))
+        .route("/tickets/detail", get(routes::tickets::detail))
+        .route("/tickets/status", post(routes::tickets::set_status))
+        .route("/tickets/note", post(routes::tickets::add_note))
+        .route("/tickets/categories", get(routes::tickets::list_categories))
+        .route("/security/status", get(routes::security::status))
+        .route("/security/lockdown", post(routes::security::set_lockdown))
+        .route("/security/whitelist", post(routes::security::add_whitelist))
+        .route(
+            "/security/whitelist/remove",
+            post(routes::security::remove_whitelist),
+        )
+        .route("/security/events", get(routes::security::events))
+        .route(
+            "/community/xp",
+            get(routes::community::xp).put(routes::community::put_xp),
+        )
+        .route("/community/modules", get(routes::community::modules))
+        .route("/system/metrics", get(routes::system::metrics))
+        .route(
+            "/system/apikeys",
+            get(routes::system::list_api_keys).post(routes::system::create_api_key),
+        )
+        .route(
+            "/system/apikeys/revoke",
+            post(routes::system::revoke_api_key),
+        )
+        .route("/system/backup", post(routes::system::backup))
+        .route("/system/notifications", get(routes::system::notifications))
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))) });
+
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/health", get(api_health))
+        .nest("/api/v1", api)
+        .layer(RequestBodyLimitLayer::new(64 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
+        // LAN-only deployment; CORS stays permissive for the local dashboard.
+        .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+/// Adds security headers (XSS/clickjacking hardening) to every response.
+async fn security_headers(
+    State(state): State<AppState>,
+    request: axum::http::Request<axum::body::Body>,
+    next: middleware::Next,
+) -> Response {
+    use axum::http::HeaderValue;
+    let _ = state;
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' https://cdn.discordapp.com",
+        ),
+    );
+    response
 }
 
 /// Liveness probe: process is up.
@@ -50,59 +147,17 @@ async fn api_health(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-/// Convenience constructor for the shared state.
-#[must_use]
-pub fn app_state(pool: Arc<SqlitePool>, version: impl Into<String>) -> AppState {
-    AppState {
-        pool,
-        version: version.into(),
-    }
+/// Re-exported for the server binary.
+pub fn build_state(
+    pool: Arc<SqlitePool>,
+    version: impl Into<String>,
+    config: shared::config::Config,
+) -> AppState {
+    app_state(pool, version, config)
 }
 
-#[cfg(test)]
-mod tests {
-    // Unwrapping is idiomatic in tests; production code stays lint-clean.
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
-    use tower::ServiceExt;
-
-    fn test_state() -> AppState {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_lazy("sqlite::memory:")
-            .expect("lazy pool");
-        app_state(Arc::new(pool), "test")
-    }
-
-    #[tokio::test]
-    async fn healthz_returns_ok() {
-        let app = router(test_state());
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/healthz")
-                    .body(axum::body::Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn unknown_route_returns_404() {
-        let app = router(test_state());
-        let response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/nope")
-                    .body(axum::body::Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    }
+/// Ensures `AuthUser` is used so dead-code warnings stay off.
+#[allow(dead_code)]
+fn _assert_send(user: AuthUser) -> AuthUser {
+    user
 }

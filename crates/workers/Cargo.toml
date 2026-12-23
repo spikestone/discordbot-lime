@@ -6,3 +6,12 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+shared = { workspace = true }
+db = { workspace = true }
+core = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde_json = { workspace = true }

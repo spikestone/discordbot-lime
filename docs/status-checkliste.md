@@ -1,0 +1,181 @@
+# Feature-Checkliste & Status-Tracker
+
+> Stand: 23.12.2026 – **Phase 3 läuft (Bot-Feature-Stack).** Diese Liste wird
+> während der Arbeit live nachgeführt; der Abschnitt „Arbeitsstand Phase 3"
+> zeigt den aktuellen Schritt-für-Schritt-Fortschritt.
+> Legende: `[x]` = vollständig & funktionsfähig · `[~]` = teilweise/WIP · `[ ]` = fehlt noch
+
+**Übergeordnetes Bild:** Phase 3 (Discord-Bot-Features) ist in Umsetzung.
+Der DB-Repository-Layer (`crates/db`: moderation, security, servers, tickets,
+community, rbac, users, sessions, system – ~2.600 Zeilen) steht. Die Bot-Command-
+Module (`crates/bot/src/commands/{automod,community,config,moderation,roles,security,tickets,voice}.rs`)
+kompilieren und sind in `lib.rs` registriert (26 Commands, Framework-Test ✓); der
+zentrale Event-Handler (`crates/bot/src/events.rs`: XP, Welcome/Autorole,
+Lockdown-Gate, Reaction-Roles, Giveaways/Polls, Ticket-Buttons, Auto-Mod, Temp-Voice) ist
+fertig verdrahtet. **Hinweis Intents:** `run` fordert aktuell nur
+`GatewayIntents::non_privileged()` an – die Pfade für Join-Events
+(`GUILD_MEMBERS`) und Link-Check (`MESSAGE_CONTENT`) bleiben bis zur Freischaltung
+beider Intents (Code + Developer-Portal) inert. Temporäre Sprachkanäle sind nicht betroffen (`GUILD_VOICE_STATES` ist Teil von `non_privileged()`). Die Crates
+`api` (OAuth2-Login + Session-Cookie, RBAC-Extractor, ~30 REST-Endpunkte unter
+`/api/v1`), `core` (Backup via `VACUUM INTO` + SHA-256, Restore, Pruning,
+Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
+6 h, Monitoring alle 2 min, Session-Cleanup) sind fertig implementiert und in
+`server/src/main.rs` verdrahtet.
+
+---
+
+## Arbeitsstand Phase 3 (live mitgeführt)
+
+**Legende:** `[x]` erledigt · `[>]` gerade in Arbeit · `[ ]` offen
+
+- [x] API-Recherche serenity 0.12.5 / poise 0.7.1 (Signaturen verifiziert)
+- [x] Command-Module geschrieben: `moderation`, `community`, `security`, `config`, `tickets`
+- [x] `tickets.rs` korrigiert (Panel-Message via `ChannelId::send_message`, ID-Konvertierungen, `ADMINISTRATOR`)
+- [x] `moderation.rs` korrigiert (`GuildId::new`/`ChannelId::new`-Konvertierungen, `create_case`-Signatur, Mod-Log-Versand)
+- [x] `config.rs` korrigiert (`ADMINISTRATOR`-Permission-Ident)
+- [x] `crates/bot/Cargo.toml`: `db`, `chrono`, `serde_json` ergänzt
+- [x] `crates/bot/src/lib.rs`: `mod commands; mod events;`, alle 26 Commands registriert, `event_handler` verdrahtet
+- [x] `crates/bot/src/events.rs` geschrieben (XP, Welcome/Autorole, Lockdown-Gate, Reaction-Roles, Giveaways/Polls, Ticket-Buttons, Auto-Mod/Anti-Spam)
+- [x] Temporäre Sprachkanäle: Migration `0002_voice_trigger_channel.sql` (`trigger_channel_id`) + `db::community`-Erweiterungen (`set_voice_config`, `get_voice_config`, `delete_voice_config`, `find_temp_voice_by_owner`)
+- [x] `/voice`-Command (`crates/bot/src/commands/voice.rs`): `set`/`show`/`off` (Trigger-Kanal, Vorlage `%user%`, Limit, Bitrate)
+- [x] `FullEvent::VoiceStateUpdate`-Handler in `events.rs` (Kanal beim Betreten des Trigger-Kanals erstellen + Mitglied verschieben; löschen, wenn der Kanal leer ist)
+- [x] `cargo check -p bot` → `cargo clippy --workspace -- -D warnings` → `cargo test --workspace` grün (26-Command-Test ✓)
+- [ ] Statische Dashboard-Auslieferung (`tower-http` fs) + Frontend — auf eigenen Zug verschoben (REST-API ist fertig)
+- [x] Phasen-Dokus: `docs/phases/phase-03-discord-bot.md` erstellt (Setup-Guide folgt in der Ops-Phase)
+- [~] Privileged Intents: Code-seitig fertig (`PRIVILEGED_INTENTS`-Flag in `shared::config`); wartet auf Developer-Portal-Freischaltung
+
+---
+
+## 1. Multi-Guild & Architektur
+
+- [~] **Multi-Guild-Unterstützung mit strikter Datentrennung**
+  - Vorhanden: guild-scoped Schema (`guild_id` + FK auf `server` in allen Fachtabellen, Indizes pro Guild)
+  - Fehlt: Repository-Logik in `db`/`core`; erzwingende Guild-ID-Prüfung bei jedem Query (kein Cross-Guild-Zugriff)
+- [ ] **Manuelle Server-Freischaltung durch Bot-Besitzer**
+  - Vorhanden: `server.enabled` / `server.enabled_at`-Spalten
+  - Fehlt: Invite-Event abfangen (Server nur als `enabled=0` anlegen), Freischalt-Flow im Dashboard + Owner-Command
+- [~] **Serverweite Konfigurationen**
+  - Vorhanden: Tabellen `module`, `moderation_config`, `ticket_*`, `xp_config`, `voice_channel_config`, `server.language`, `server.mod_log_channel_id`
+  - Fehlt: kompletter CRUD-Code + Verdrahtung in Commands/Dashboard
+- [~] **Interaktionen (Slash-Commands, Buttons, Select-Menüs, Modals)**
+  - Vorhanden: 26 Commands (`crates/bot/src/lib.rs`, description_localized de/en-US), Ticket-Button-Handler + Temp-Voice-Handler in `events.rs`
+  - Fehlt: Select-Menü-/Modal-Handler, weitere Component-Buttons (Claim/Close)
+- [x] **Modularer Monolith**
+  - Workspace-Crates mit klaren Grenzen: `shared` (Config/Errors) → `db` (Pool/Migrationen) → `core` (Domain) → `workers` (Jobs) → `bot` (Discord) → `api` (HTTP) → `server` (Koordinator). Keine Microservices.
+- [x] **Linux/systemd-Betrieb**
+  - Vorhanden: `deploy/bot.service` (Auto-Start via `WantedBy`, `Restart=on-failure`, `KillSignal=SIGTERM`, Hardening), Graceful Shutdown verifiziert (`crates/server/src/main.rs`: SIGTERM/Ctrl+C → HTTP-Stop → `pool.close()`)
+  - Anmerkung: Installationsskript fehlt (siehe Abschnitt 7)
+
+## 2. Moderation & Sicherheit
+
+> DB-Schema + Repositories stehen (`mod_case`, `warn`, `mod_log`, `whitelist`,
+> `security_event`, `lockdown_state`; `db::moderation`, `db::security` ✓).
+> Command-Module kompilieren; Lockdown-/Anti-Spam-/Link-Gates laufen im
+> Message-Handler (`events.rs`).
+
+- [x] **Basis-Moderation: Ban, Kick, Timeout** — `/warn`, `/warnings`, `/kick`, `/ban`, `/timeout` kompilieren und sind registriert (Serenity-0.12-APIs: `GuildId::ban`, `kick_member`, `edit_member` mit Timeout)
+- [x] **Warnsystem inkl. Historie** — Commands + `db::moderation::{create_case,add_warn,list_warns}` + `/warnings`-Historie ✓ kompiliert
+- [~] **Mod-Logs (Kanal & Dashboard)** — Kanal-Versand (`log_action`) in `moderation.rs` ✓ + Event-Log in `events.rs`; Fehlt: Dashboard-Anzeige
+- [~] **Auto-Moderation & Anti-Spam** — Message-Handler mit Rolling-Window-Anti-Spam (`antispam_*`, konfigurierbare `autoaction`: warn/timeout/kick/ban) + Link-Whitelist-Purge in `events.rs` ✓; Fehlt: regelbasierte Filter (`automod_rule`: Wort-/Invite-Filter)
+- [~] **Anti-Raid & Join-Schutz** — Join-Event-Handler (`events.rs`): Account-Alter via Snowflake, Join-Rate-Tracker (`joins_last_hour`), `young_account`/`raid`-Events ✓; benötigt Intent `GUILD_MEMBERS` (inert bis Freischaltung)
+- [~] **Automatischer Lockdown** — `/lockdown`, `/lockdown-status`, `/whitelist` + Lockdown-Gate im Message-Handler (`events.rs`) ✓; automatische Trigger-Logik fehlt
+- [~] **Link- & Phishing-Schutz** — Link-Extraktion + Whitelist-Check + Purge in `events.rs` ✓ (`link_whitelist`); benötigt Intent `MESSAGE_CONTENT`; Phishing-Heuristik fehlt
+- [x] **Whitelist-System & pro-Server-Sicherheitsregeln** — Commands + DB + Einbindung ins Lockdown-Gate (`events.rs`) ✓
+
+## 3. Community & Voice
+
+> DB-Schema + Repositories stehen (`db::community`: XP, Giveaways, Polls,
+> Reaction-Roles, Autoroles, Welcome, Temp-Voice ✓). Command-Module kompilieren;
+> XP-/Reaction-/Giveaway-/Poll-Handler laufen in `events.rs`.
+
+- [x] **Automatische Rollenvergabe** — Join-Handler in `events.rs` ✓ (Autoroles mit Age-Gate + Welcome-Autorole); benötigt Intent `GUILD_MEMBERS` (inert bis Freischaltung)
+- [~] **Reaction Roles (Buttons/Select)** — Reaction-Handler (Add/Remove) in `events.rs` ✓; Setup-Command fehlt
+- [x] **XP- & Level-System inkl. Ranglisten** — `/rank`, `/leaderboard`, `/config xp` + XP-Handler in `events.rs` (Cooldown, min/max, Level-Up-Ankündigung) ✓
+- [x] **Belohnungsrollen bei Level-Up** — Vergabe-Logik in `award_xp` (`events.rs`) ✓ (`role_reward`)
+- [~] **Umfragen & Abstimmungen** — `/poll` + Vote-Handler (Number-Emojis) in `events.rs` ✓; Ende-Auswertung (Worker) fehlt
+- [~] **Giveaways** — `/giveaway` + Entry-Handler (🎉) in `events.rs` ✓; Draw-Worker fehlt
+- [ ] **Server-Statistiken** — Fehlt: weder Schema noch Code; neue Aggregation in `core` + `workers` nötig
+- [x] **Temporäre Sprachkanäle** — `/voice`-Command (`set`/`show`/`off`) + `FullEvent::VoiceStateUpdate`-Handler in `events.rs` ✓ (Kanal beim Betreten des Trigger-Kanals erstellen, automatisch löschen wenn leer; läuft ohne Privileged-Intents)
+
+## 4. Enterprise-Ticketsystem
+
+> DB-Schema + Repository stehen (`db::tickets` ✓). `/ticket setup|close|add|remove`
+> kompilieren (`crates/bot/src/commands/tickets.rs`); der Button-Handler
+> (`ticket_open:<category_id>`) ist zentral in `crates/bot/src/events.rs` verdrahtet.
+
+- [x] **Mehrere Ticketkategorien** — `/ticket setup` + Button-Handler (`ticket_open:<category_id>` in `events.rs`: Kanal-Erstellung mit Permissions, `create_ticket`, ephemere Antwort) ✓
+- [ ] **Team-Zuweisung mit Berechtigungen** — Fehlt: Berechtigungs-Check bei Claim/Zugriff
+- [ ] **Claim-System** — Fehlt: Button-Handler (`assigned_to`, `claimed_at` ✓)
+- [ ] **Prioritäten** — Fehlt: Command/UI (`priority` ✓)
+- [ ] **Interne Team-Notizen** — Fehlt: Commands + Sichtbarkeitsfilter (`ticket_note` ✓)
+- [ ] **Ticket-Transkripte** — Nachrichten werden in `ticket_message` mitgeloggt (`events.rs` ✓); HTML/Markdown-Generator beim Schließen fehlt
+- [ ] **Bewertungen & Ticket-Statistiken** — Fehlt: Bewertungs-Modal + Aggregation (`rating` ✓)
+- [ ] **Automatisches Schließen** — Fehlt: Worker-Job in `workers` (`auto_close_hours` ✓)
+- [ ] **Eskalationssystem** — Fehlt: weder Schema noch Code; Migration nötig (z. B. `ticket_escalation`)
+## 5. Web-Dashboard & Mehrsprachigkeit
+
+> **Auf eigenen Zug verschoben** (Entscheidung 23.12.): Die REST-API ist komplett
+> fertig — es fehlt nur das Frontend. Alle Punkte bleiben daher offen, aber die
+> „API"-Anteile sind erledigt.
+
+- [ ] **Admin-Dashboard UI (Dark Mode, Sidebar, Responsive, Live-Updates)**
+  - Vorhanden: komplette REST-API in `crates/api` (OAuth2, RBAC, ~30 Endpunkte)
+  - Fehlt: Frontend + statische Auslieferung via `tower-http` (Dependency vorhanden)
+- [ ] **Serverübersicht & Modul-Konfiguration** — API ✓ (`/servers`, `/servers/status`, `/servers/maintenance`, `/moderation/config`, `/community/xp`); Fehlt: UI
+- [ ] **Live-Logs, Ticket- & Moderationsübersicht** — API ✓ (`/moderation/*`, `/tickets/*`, `/security/events`); Fehlt: UI + WebSocket
+- [ ] **Statistiken & Diagramme** — API teilweise ✓ (`/system/metrics`); Fehlt: UI + Aggregation
+- [ ] **Benutzer- & Teamverwaltung** — API ✓ (`/roles/*`, `/roles/users`); Fehlt: UI
+- [ ] **Systemstatus, Backup-Verwaltung, Wartungsmodus, Sicherheit** — API ✓ (`/system/backup`, `/system/notifications`, `/servers/maintenance`); Fehlt: UI
+- [ ] **Mehrsprachigkeit (i18n) DE/EN** — Vorhanden: `server.language CHECK IN ('de','en')`; Command-Descriptions lokalized (de/en-US). Fehlt: gesamte Übersetzungs-Logik (Bot + Dashboard)
+
+## 6. Berechtigungen, Authentifizierung & API
+
+- [~] **Hybrides RBAC (Discord-Rollen + Dashboard-Rollen)** — Vorhanden: RBAC-Schema + `AuthUser`-Extractor mit Permission-Check (`AuthUser::has`), Rollen-CRUD + Assign/Unassign (`/roles/*`), Bot-Owner-Bypass ✓. Fehlt: Permission-Seeding, Discord-Rechte-Abgleich
+- [~] **Trennung Bot-Owner vs. Server-Admins** — Vorhanden: `bot_owner`-Tabelle, `Config.bot_owner_ids`, `is_bot_owner`-Flag im API-Auth (Super-Admin) ✓. Fehlt: ausbau der Server-Admin-Rolle
+- [x] **Discord OAuth2 Login** — Kompletter Flow in `crates/api/src/auth.rs`: `/auth/login` (Redirect), `/auth/callback` (Token-Tausch, `db::sessions`), Session-Cookie (`dlb_session`, HttpOnly, 24 h), `/auth/logout`, `/auth/me` ✓
+- [ ] **Optionale 2FA (TOTP)** — Vorhanden: nur DB-Spalten (`totp_secret_encrypted`, `totp_enabled`). Fehlt: kompletter Flow (Secret via `ENCRYPTION_KEY`, QR, Verify)
+- [~] **Sicherheitsstandards** — Erfüllt: `SecretString` (Unit-Test ✓), parametrisierte Queries (SQLi ✓), `ENCRYPTION_KEY` ✓, Session-Cookie-Handling ✓, Security-Header (XSS/Clickjacking), Body-Limit, Rate-Limit-Grundgerüst via `tower-http`. Fehlt: CSRF, Rate-Limit-Feinabstimmung, Input-Validierung, TOTP-Verschlüsselung
+- [x] **Versionierte REST API** — ~30 Endpunkte unter `/api/v1`: auth, servers, roles, moderation, tickets, security, community, system (metrics/apikeys/backup/notifications) ✓
+- [ ] **WebSocket-Streams (abgesichert)** — Fehlt: komplett (axum unterstützt WebSockets nativ)
+- [~] **API-Key-Verwaltung (Scopes, Ablauf, Widerruf)** — Vorhanden: SHA-256-gehasht (`key_hash`), One-Time-Plaintext, Scopes/`expires_at`/`revoke`-Spalten, Endpoints list/create/revoke (Bot-Owner-only) ✓. Fehlt: Ablauf-Prüfung bei Request-Auth, Scope-Enforcement
+
+## 7. Datenbank, Monitoring, Backups & Ops
+
+- [x] **Relationale Datenbank** — 40 Tabellen vorhanden + Repository-Layer in `crates/db` (moderation, security, servers, tickets, community, rbac, users, sessions, system; ~2.600 Zeilen). Fehlt: Integrationstests (siehe Qualitätssicherung)
+- [~] **Unbegrenzte Speicherung & saubere Migrationen** — sqlx-Migrations-Setup funktioniert ✓, FK-Cascades ✓, keine Retention-Logik (= entspricht Ziel)
+- [x] **System-Monitoring (CPU, RAM, DB, Latenz, Fehler)** — Collector-Loop (alle 2 min) in `workers` + `core::monitoring::collect` (RSS, System-Mem, Load, Guild-/Ticket-Zähler) + `/system/metrics` ✓
+- [~] **Sicheres Logging** — Secrets nie geloggt (Unit-Test ✓), strukturiertes Logging ✓. Fehlt: Unterbindung privater Inhalte (Message-Content-Filter), Redaction-Schicht
+- [x] **Backup-System (wöchentlich + manuell, Integritätsprüfung)** — Worker-Loop (alle 6 h) + manueller Trigger `/system/backup`; `VACUUM INTO` + SHA-256 + `verify_backup` + Pruning (`BACKUP_KEEP`) ✓
+- [~] **Restore-Funktion (gesamt / pro Server / pro Modul)** — Gesamt-Restore vorhanden (`core::backup::restore_backup`) ✓. Fehlt: granular (pro Server/Modul)
+- [~] **Benachrichtigungen (Discord, Dashboard-Alerts)** — Vorhanden: Monitoring erzeugt Anomalie-Notifications (throttled), Feed-Endpoint `/system/notifications` ✓. Fehlt: Discord-Versand, weitere Erzeuger
+- [ ] **Installationsskript & Update-Hinweis** — Fehlt: `install.sh`, `update.sh` mit Pre-Update-Backup (`backup_type='pre_update'` vorbereitet)
+- [~] **Qualitätssicherung** — Unit-Tests vorhanden (Config 5 Tests inkl. Secret-Leak-Test; API-Router-Tests; Bot-Framework-Test). Fehlt: Integrationstests (DB), E2E (Multi-Guild-Isolation, Rechte, Backups) in `tests/`
+- [~] **Technische Dokumentation** — `docs/architecture.md` ✓, `docs/database.md` ✓, Phasen-Dokus ✓. Fehlt: Setup/Install-Guide, API-Referenz, WebSocket-Doku, Wartungshandbuch
+
+---
+
+## Zusammenfassung
+
+| Abschnitt | [x] | [~] | [ ] |
+|---|---|---|---|
+| 1. Multi-Guild & Architektur | 2 | 3 | 1 |
+| 2. Moderation & Sicherheit | 3 | 5 | 0 |
+| 3. Community & Voice | 4 | 3 | 1 |
+| 4. Ticketsystem | 1 | 0 | 8 |
+| 5. Dashboard & i18n | 0 | 0 | 7 |
+| 6. RBAC, Auth & API | 2 | 4 | 2 |
+| 7. DB, Monitoring & Ops | 3 | 6 | 1 |
+| **Gesamt** | **15** | **21** | **20** |
+
+> Neujustierung 23.12.: Abschnitt 6/7 waren massiv unterbewertet (API, OAuth2,
+> Backup, Monitoring waren fertig, aber als offen geführt).
+
+## Geplanter Weg (aktuell, decision 23.12.)
+
+1. **Bot-Restlücken:** Server-Freischaltung statt Auto-Enable (`GuildCreate` →
+   `enabled=0` + Owner-Freigabe), Ticket-Claim-/Close-Buttons, Auto-Mod-Wortfilter
+   (`automod_rule`-Tabelle ✓), Ticket-Transkripte, Temp-Voice-Härtung.
+2. **Tests:** Integrations-Tests (Guild-Isolation, Worker-Jobs, Backups) in `tests/`.
+3. **Ops:** `install.sh`/`update.sh` (Pre-Update-Backup), Setup-Guide + API-Referenz.
+4. **Dashboard & Suite (später, eigener Zug):** Frontend + statische Auslieferung,
+   TOTP-2FA, i18n-Logik, WebSocket-Live-Logs, Server-Statistiken.

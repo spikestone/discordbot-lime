@@ -1,8 +1,10 @@
 //! Discord bot connection built on serenity + poise.
 //!
-//! Phase 2 provides the connection skeleton with a single `/ping` smoke-test
-//! command. Feature commands (moderation, tickets, community) are added in
-//! later phases.
+//! Phase 3 wires the feature command modules ([`commands`]) and the central
+//! gateway event handler ([`events`]) into the poise framework.
+
+mod commands;
+mod events;
 
 use std::sync::Arc;
 
@@ -28,7 +30,7 @@ pub type Context<'a> = poise::Context<'a, Data, Error>;
 #[poise::command(
     slash_command,
     description_localized("de", "Bot-Erreichbarkeit prüfen"),
-    description_localized("en", "Check bot responsiveness")
+    description_localized("en-US", "Check bot responsiveness")
 )]
 async fn ping(ctx: Context<'_>) -> std::result::Result<(), Error> {
     ctx.say("Pong!")
@@ -45,7 +47,35 @@ async fn ping(ctx: Context<'_>) -> std::result::Result<(), Error> {
 pub fn build_framework(pool: Arc<SqlitePool>) -> poise::Framework<Data, Error> {
     poise::Framework::builder()
         .options(poise::FrameworkOptions {
-            commands: vec![ping()],
+            commands: vec![
+                ping(),
+                commands::moderation::warn(),
+                commands::moderation::warnings(),
+                commands::moderation::kick(),
+                commands::moderation::ban(),
+                commands::moderation::timeout(),
+                commands::community::rank(),
+                commands::community::leaderboard(),
+                commands::community::giveaway(),
+                commands::community::poll(),
+                commands::security::lockdown(),
+                commands::security::lockdown_status(),
+                commands::security::whitelist(),
+                commands::roles::roles(),
+                commands::automod::automod(),
+                commands::config::show(),
+                commands::config::language(),
+                commands::config::modlog(),
+                commands::config::enabled(),
+                commands::config::xp(),
+                commands::config::welcome(),
+                commands::tickets::setup(),
+                commands::tickets::close(),
+                commands::tickets::add(),
+                commands::tickets::remove(),
+                commands::voice::voice(),
+            ],
+            event_handler: |ctx, event| Box::pin(events::handle(ctx, event)),
             ..Default::default()
         })
         .setup(move |ctx, _ready, framework| {
@@ -62,10 +92,28 @@ pub fn build_framework(pool: Arc<SqlitePool>) -> poise::Framework<Data, Error> {
 
 /// Connects to Discord and runs the bot until shutdown.
 ///
+/// `privileged_intents` additionally requests `GUILD_MEMBERS` and
+/// `MESSAGE_CONTENT`. These unlock welcome messages, auto roles, anti-raid
+/// join monitoring and the link whitelist, but they **must** be approved for
+/// the bot application in the Discord Developer Portal first; requesting an
+/// unapproved privileged intent makes Discord reject the connection (error
+/// 4014), so the flag defaults to `false`.
+///
 /// Intended to be spawned as a task; errors are returned for the caller
 /// (the coordinator) to log and report, never silently swallowed.
-pub async fn run(token: &str, pool: Arc<SqlitePool>) -> Result<()> {
-    let intents = serenity::GatewayIntents::non_privileged();
+pub async fn run(token: &str, pool: Arc<SqlitePool>, privileged_intents: bool) -> Result<()> {
+    let mut intents = serenity::GatewayIntents::non_privileged();
+    if privileged_intents {
+        intents |=
+            serenity::GatewayIntents::GUILD_MEMBERS | serenity::GatewayIntents::MESSAGE_CONTENT;
+        info!("privileged intents enabled (GUILD_MEMBERS, MESSAGE_CONTENT)");
+    } else {
+        info!(
+            "privileged intents disabled; welcome/auto-role/anti-raid/link-check \
+             stay inert until PRIVILEGED_INTENTS=true and the Developer Portal \
+             intents are approved"
+        );
+    }
 
     let mut client = serenity::ClientBuilder::new(token, intents)
         .framework(build_framework(pool))
@@ -99,9 +147,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn framework_builds_with_ping_command() {
+    async fn framework_builds_with_all_commands() {
         let framework = build_framework(dummy_pool());
-        assert_eq!(framework.options().commands.len(), 1);
-        assert_eq!(framework.options().commands[0].name, "ping");
+        let names: Vec<&str> = framework
+            .options()
+            .commands
+            .iter()
+            .map(|command| &command.name[..])
+            .collect();
+        assert_eq!(names.len(), 26);
+        for expected in [
+            "ping", "warn", "kick", "setup", "welcome", "roles", "automod", "voice",
+        ] {
+            assert!(names.contains(&expected), "missing command: {expected}");
+        }
     }
 }

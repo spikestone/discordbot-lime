@@ -1,8 +1,11 @@
 //! Core domain services and business logic.
 //!
-//! This crate holds the guild-scoped business logic (moderation, tickets,
-//! community, security, backup, monitoring). Feature modules are added in
-//! later phases; Phase 2 only establishes the crate boundary.
+//! Guild-scoped, Discord-independent business logic lives here:
+//! backup/restore, monitoring, and moderation helpers. Discord interaction
+//! happens in the `bot` crate; HTTP in the `api` crate.
+
+pub mod backup;
+pub mod monitoring;
 
 /// Returns the crate name and version (used by the health endpoint).
 #[must_use]

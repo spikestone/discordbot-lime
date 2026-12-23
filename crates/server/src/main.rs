@@ -37,12 +37,11 @@ async fn run() -> Result<()> {
     // Load .env if present (production uses the systemd EnvironmentFile).
     dotenvy::dotenv().ok();
 
-    let config = Config::from_env()?;
+    let config = Arc::new(Config::from_env()?);
     init_tracing(&config);
     info!(
         version = env!("CARGO_PKG_VERSION"),
         core = core::crate_info().1,
-        workers = workers::crate_info().1,
         "starting application"
     );
 
@@ -50,22 +49,45 @@ async fn run() -> Result<()> {
     let pool = Arc::new(db::create_pool(&config.database_url_exposed()).await?);
     db::run_migrations(&pool).await?;
 
+    // Shutdown coordination: one signal watcher fans out to API + workers.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
     // HTTP API server.
-    let state = api::app_state(Arc::clone(&pool), env!("CARGO_PKG_VERSION"));
+    let state = api::build_state(
+        Arc::clone(&pool),
+        env!("CARGO_PKG_VERSION"),
+        (*config).clone(),
+    );
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(config.dashboard_bind).await?;
     info!(addr = %config.dashboard_bind, "http server listening");
+    let mut api_shutdown_rx = shutdown_rx.clone();
     let api_handle: JoinHandle<std::result::Result<(), std::io::Error>> =
         tokio::spawn(async move {
             axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal())
+                .with_graceful_shutdown(async move {
+                    let _ = api_shutdown_rx.changed().await;
+                })
                 .await
         });
 
+    // Scheduled background jobs (giveaways, polls, tickets, backups, …).
+    let workers_handle = tokio::spawn(workers::run(
+        Arc::clone(&pool),
+        Arc::clone(&config),
+        shutdown_rx,
+    ));
+
     // Discord bot (runs until the process shuts down).
     let token = config.discord_token.expose_secret().clone();
+    let privileged_intents = config.privileged_intents;
     let bot_pool = Arc::clone(&pool);
-    let bot_handle = tokio::spawn(async move { bot::run(&token, bot_pool).await });
+    let bot_handle =
+        tokio::spawn(async move { bot::run(&token, bot_pool, privileged_intents).await });
 
     // Wait for the first fatal failure or the shutdown signal.
     tokio::select! {
@@ -81,6 +103,12 @@ async fn run() -> Result<()> {
                 Ok(Ok(())) => info!("bot stopped"),
                 Ok(Err(e)) => error!(error = %e, "bot failed"),
                 Err(e) => error!(error = %e, "bot task panicked"),
+            }
+        }
+        workers_result = workers_handle => {
+            match workers_result {
+                Ok(()) => info!("workers stopped"),
+                Err(e) => error!(error = %e, "workers task failed"),
             }
         }
     }

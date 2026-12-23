@@ -24,12 +24,24 @@ pub struct Config {
     pub oauth2_client_id: Option<String>,
     /// Optional: OAuth2 client secret for Discord login.
     pub oauth2_client_secret: Option<SecretString>,
+    /// OAuth2 redirect URI; derived from `DASHBOARD_BIND` when unset.
+    pub oauth2_redirect_uri: String,
     /// Optional: AES-GCM key (base64, 32 bytes) for encrypted secrets at rest.
     pub encryption_key: Option<SecretString>,
     /// Comma-separated Discord user ids of global bot owners.
     pub bot_owner_ids: Vec<u64>,
+    /// Directory for database backups (default: `<database dir>/backups`).
+    pub backup_dir: String,
+    /// Number of days to keep backups (default: 14).
+    pub backup_keep: i64,
     /// Log level filter (RUST_LOG style).
     pub log_level: String,
+    /// Request the privileged `GUILD_MEMBERS` and `MESSAGE_CONTENT` gateway
+    /// intents. These unlock welcome messages, auto roles, anti-raid join
+    /// monitoring and the link whitelist, but **must** be enabled for the bot
+    /// application in the Discord Developer Portal first — otherwise Discord
+    /// rejects the connection (error 4014). Default: `false`.
+    pub privileged_intents: bool,
 }
 
 impl Config {
@@ -72,15 +84,46 @@ impl Config {
             })
             .unwrap_or_default();
 
+        // Redirect URI defaults to the dashboard bind address.
+        let oauth2_redirect_uri = get_opt("OAUTH2_REDIRECT_URI").unwrap_or_else(|| {
+            format!(
+                "http://{}:{}{}",
+                dashboard_bind.ip(),
+                dashboard_bind.port(),
+                oauth_callback_path()
+            )
+        });
+
+        let backup_dir = get_opt("BACKUP_DIR").unwrap_or_else(|| "data/backups".to_string());
+        let backup_keep = get_opt("BACKUP_KEEP")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(14);
+
+        // Privileged intents are opt-in: they require approval in the Discord
+        // Developer Portal, so the bot must not request them by default.
+        let privileged_intents = get_opt("PRIVILEGED_INTENTS")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+
         Ok(Config {
             database_url,
             discord_token,
             dashboard_bind,
             oauth2_client_id: get_opt("OAUTH2_CLIENT_ID"),
             oauth2_client_secret: get_opt("OAUTH2_CLIENT_SECRET").map(SecretString::new),
+            oauth2_redirect_uri,
             encryption_key: get_opt("ENCRYPTION_KEY").map(SecretString::new),
             bot_owner_ids,
+            backup_dir,
+            backup_keep,
             log_level: get_opt("LOG_LEVEL").unwrap_or_else(|| "info".to_string()),
+            privileged_intents,
         })
     }
 
@@ -88,6 +131,23 @@ impl Config {
     pub fn database_url_exposed(&self) -> String {
         self.database_url.expose_secret().clone()
     }
+
+    /// Plain view of the database URL (needed as a sqlx connection string).
+    #[must_use]
+    pub fn database_url(&self) -> String {
+        self.database_url.expose_secret().clone()
+    }
+
+    /// True when the Discord user id belongs to a configured bot owner.
+    #[must_use]
+    pub fn is_bot_owner(&self, discord_user_id: u64) -> bool {
+        self.bot_owner_ids.contains(&discord_user_id)
+    }
+}
+
+/// OAuth2 callback route (kept in one place so config and router agree).
+const fn oauth_callback_path() -> &'static str {
+    "/api/v1/auth/callback"
 }
 
 #[cfg(test)]
@@ -139,6 +199,23 @@ mod tests {
         env.insert("BOT_OWNER_IDS".to_string(), "111, 222 ,x, 333".to_string());
         let cfg = Config::from_env_source(|k| env.get(k).cloned()).expect("should load");
         assert_eq!(cfg.bot_owner_ids, vec![111, 222, 333]);
+    }
+
+    #[test]
+    fn privileged_intents_default_off_and_opt_in() {
+        // Default: privileged intents stay off so the bot never requests
+        // unapproved intents (which Discord rejects with error 4014).
+        let cfg = Config::from_env_source(|k| full_env().get(k).cloned()).expect("should load");
+        assert!(!cfg.privileged_intents);
+
+        let mut env = full_env();
+        env.insert("PRIVILEGED_INTENTS".to_string(), "true".to_string());
+        let cfg = Config::from_env_source(|k| env.get(k).cloned()).expect("should load");
+        assert!(cfg.privileged_intents);
+
+        env.insert("PRIVILEGED_INTENTS".to_string(), "0".to_string());
+        let cfg = Config::from_env_source(|k| env.get(k).cloned()).expect("should load");
+        assert!(!cfg.privileged_intents);
     }
 
     #[test]

@@ -1,0 +1,771 @@
+//! Central gateway event handler.
+//!
+//! - Guild registration on [`serenity::FullEvent::GuildCreate`] (auto-enable,
+//!   the guild owner becomes the dashboard owner).
+//! - XP awarding with the guild's cooldown setting plus role rewards on
+//!   level-up.
+//! - Welcome messages, auto roles (with account-age gate) and join-rate raid
+//!   monitoring on member join.
+//! - Reaction-role assignment/revocation, giveaway entries (🎉) and poll
+//!   votes (number emojis).
+//! - Auto-mod driven by `moderation_config`: rolling-window anti-spam with
+//!   configurable action, link-whitelist enforcement and lockdown gating.
+//! - Ticket panel buttons (`ticket_open:<category_id>`), because poise 0.7
+//!   has no interactive-component commands.
+//! - Ticket panel buttons (`ticket_open:<category_id>`), because poise 0.7
+//!   has no interactive-component commands.
+//! - Temporary voice channels ([`serenity::FullEvent::VoiceStateUpdate`]):
+//!   joining the configured trigger channel spawns a channel named after the
+//!   member, and a temp channel that empties out is deleted again.
+//!
+//! `FullEvent::GuildMemberAddition` needs the privileged `GUILD_MEMBERS`
+//! intent and the link check needs `MESSAGE_CONTENT`. `crate::run` requests
+//! them only when `PRIVILEGED_INTENTS=true` (and they are approved in the
+//! Discord Developer Portal); otherwise those paths stay inert.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use poise::serenity_prelude as serenity;
+use shared::error::AppError;
+use sqlx::SqlitePool;
+
+use crate::commands::community::{emoji_for, GIVEAWAY_EMOJI};
+use crate::commands::tickets::OPEN_PREFIX;
+use crate::{Data, Error};
+
+/// Recent message timestamps per user for the anti-spam check.
+static SPAM_HITS: Mutex<Vec<(u64, VecDeque<i64>)>> = Mutex::new(Vec::new());
+
+/// Timeout applied to spam offenders, in seconds.
+const SPAM_TIMEOUT_SECS: i64 = 60;
+
+/// Poise framework context handed to [`handle`] for every gateway event.
+type Fw<'a> = poise::FrameworkContext<'a, Data, Error>;
+
+/// Routes one gateway event to the matching handler.
+pub async fn handle(fw: Fw<'_>, event: &serenity::FullEvent) -> Result<(), Error> {
+    let pool: &SqlitePool = &fw.user_data.pool;
+    let http = &fw.serenity_context.http;
+    match event {
+        serenity::FullEvent::Ready { .. } => {
+            tracing::info!("bot ready");
+            Ok(())
+        }
+        serenity::FullEvent::GuildCreate { guild, .. } => on_guild_create(pool, guild).await,
+        serenity::FullEvent::GuildMemberAddition { new_member } => {
+            on_member_join(pool, &fw.serenity_context.cache, http, new_member).await
+        }
+        serenity::FullEvent::Message { new_message } => on_message(pool, http, new_message).await,
+        serenity::FullEvent::ReactionAdd { add_reaction } => {
+            on_reaction(pool, http, add_reaction, false).await
+        }
+        serenity::FullEvent::ReactionRemove { removed_reaction } => {
+            on_reaction(pool, http, removed_reaction, true).await
+        }
+        serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(component),
+        } => on_component(pool, http, component).await,
+        serenity::FullEvent::VoiceStateUpdate { new, .. } => {
+            on_voice_state(pool, &fw.serenity_context.cache, http, new).await
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Registers a newly joined guild and enables it with its owner as the
+/// dashboard owner.
+async fn on_guild_create(pool: &SqlitePool, guild: &serenity::Guild) -> Result<(), Error> {
+    let gid = i64::try_from(guild.id.get()).unwrap_or(0);
+    db::servers::register_guild(pool, gid).await?;
+    let owner = Some(i64::try_from(guild.owner_id.get()).unwrap_or(0));
+    db::servers::set_enabled(pool, gid, true, owner).await?;
+    db::community::ensure_xp(pool, gid).await?;
+    Ok(())
+}
+
+/// Welcomes new members, grants auto roles and monitors the join rate.
+async fn on_member_join(
+    pool: &SqlitePool,
+    cache: &serenity::Cache,
+    http: &serenity::Http,
+    member: &serenity::Member,
+) -> Result<(), Error> {
+    let gid = i64::try_from(member.guild_id.get()).unwrap_or(0);
+    let uid = i64::try_from(member.user.id.get()).unwrap_or(0);
+
+    // Always record joins: `joins_last_hour` powers raid detection.
+    db::security::record_event(
+        pool,
+        gid,
+        "guild_join",
+        Some(uid),
+        None,
+        serde_json::json!({ "user": member.user.name }),
+    )
+    .await?;
+
+    // Anti-raid: log young accounts and flag join-rate spikes.
+    let mod_config = db::moderation::get_config(pool, gid).await?;
+    let age_days = account_age_days(member.user.id.get());
+    if mod_config.antiraid_enabled == 1 {
+        if mod_config.min_account_age_days > 0 && age_days < mod_config.min_account_age_days {
+            db::security::record_event(
+                pool,
+                gid,
+                "young_account",
+                Some(uid),
+                None,
+                serde_json::json!({
+                    "age_days": age_days,
+                    "min_age_days": mod_config.min_account_age_days,
+                }),
+            )
+            .await?;
+        }
+        if mod_config.max_joins_per_hour > 0 {
+            let joins = db::security::joins_last_hour(pool, gid).await?;
+            if joins >= mod_config.max_joins_per_hour {
+                db::security::record_event(
+                    pool,
+                    gid,
+                    "raid",
+                    Some(uid),
+                    Some("join-rate monitoring"),
+                    serde_json::json!({ "joins_last_hour": joins }),
+                )
+                .await?;
+            }
+        }
+    }
+
+    // Auto roles from the `autorole` table, gated by minimum account age.
+    for (role_id, min_age_days) in db::community::list_autoroles(pool, gid).await? {
+        let age_ok = min_age_days <= 0 || age_days >= min_age_days;
+        if age_ok {
+            let _ = http
+                .add_member_role(
+                    member.guild_id,
+                    member.user.id,
+                    serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
+                    Some("auto role"),
+                )
+                .await;
+        }
+    }
+
+    // Welcome message plus the welcome-config auto role.
+    let Some(config) = db::community::get_welcome(pool, gid).await? else {
+        return Ok(());
+    };
+    if config.channel_id > 0 {
+        let (server, count) = cache
+            .guild(member.guild_id)
+            .map(|g| (g.name.to_string(), g.member_count))
+            .unwrap_or_default();
+        let text = config
+            .message
+            .unwrap_or_else(|| "Willkommen %user% auf **%server%**!".to_string())
+            .replace("%user%", &format!("<@{}>", member.user.id))
+            .replace("%server%", &server)
+            .replace("%member_count%", &count.to_string());
+        let _ = serenity::ChannelId::new(u64::try_from(config.channel_id).unwrap_or(0))
+            .say(http, text)
+            .await;
+    }
+    if let Some(role_id) = config.auto_role_id {
+        let _ = http
+            .add_member_role(
+                member.guild_id,
+                member.user.id,
+                serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
+                Some("welcome auto role"),
+            )
+            .await;
+    }
+    Ok(())
+}
+
+/// Derives a Discord account age in days from the snowflake timestamp.
+///
+/// The user object does not expose the creation date, but the snowflake
+/// encodes it as milliseconds since the Discord epoch (2015-01-01).
+fn account_age_days(user_id: u64) -> i64 {
+    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
+    let created_ms = i64::try_from(user_id >> 22)
+        .unwrap_or(0)
+        .wrapping_add(DISCORD_EPOCH_MS);
+    (Utc::now().timestamp_millis() - created_ms).div_euclid(86_400_000)
+}
+
+/// Enforces the lockdown, runs the auto-mod checks and awards XP.
+async fn on_message(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    message: &serenity::Message,
+) -> Result<(), Error> {
+    if message.author.bot {
+        return Ok(());
+    }
+    let Some(guild) = message.guild_id else {
+        return Ok(());
+    };
+    let gid = i64::try_from(guild.get()).unwrap_or(0);
+    let uid = i64::try_from(message.author.id.get()).unwrap_or(0);
+
+    // Lockdown: non-whitelisted members cannot post.
+    if db::security::is_locked(pool, gid).await?
+        && !db::security::is_whitelisted(pool, gid, uid).await?
+    {
+        let _ = message.delete(http).await;
+        return Ok(());
+    }
+
+    // Ticket transcripts: log messages posted in open ticket channels.
+    let ticket_channel = i64::try_from(message.channel_id.get()).unwrap_or(0);
+    if let Some(ticket) = db::tickets::get_ticket_by_channel(pool, ticket_channel).await? {
+        if ticket.status != "closed" {
+            let _ = db::tickets::add_message(
+                pool,
+                ticket.id,
+                uid,
+                &message.content,
+                &Utc::now().to_rfc3339(),
+            )
+            .await;
+        }
+    }
+
+    let mod_config = db::moderation::get_config(pool, gid).await?;
+
+    // Auto-mod: enforce the link whitelist (needs MESSAGE_CONTENT).
+    if !message.content.is_empty() {
+        let allowed: Vec<String> =
+            serde_json::from_str(&mod_config.link_whitelist).unwrap_or_default();
+        if !allowed.is_empty() {
+            let violated = domains_in(&message.content).iter().any(|domain| {
+                !allowed
+                    .iter()
+                    .any(|w| domain == w || domain.ends_with(&format!(".{w}")))
+            });
+            if violated {
+                let _ = message.delete(http).await;
+                let _ = db::security::record_event(
+                    pool,
+                    gid,
+                    "link_purge",
+                    Some(uid),
+                    Some("deleted"),
+                    serde_json::json!({
+                        "channel_id": i64::try_from(message.channel_id.get()).unwrap_or(0),
+                    }),
+                )
+                .await;
+                return Ok(());
+            }
+        }
+    }
+
+    // Auto-mod: rolling-window anti-spam with the configured action.
+    if mod_config.antispam_enabled == 1 {
+        let now = Utc::now().timestamp();
+        if spam_burst(
+            message.author.id.get(),
+            now,
+            mod_config.antispam_max_msgs,
+            mod_config.antispam_interval_s,
+        ) {
+            clear_spam(message.author.id.get());
+            let action = mod_config.autoaction.as_str();
+            if action == "timeout" {
+                let until = Utc::now() + chrono::Duration::seconds(SPAM_TIMEOUT_SECS);
+                if let Ok(timestamp) = serenity::Timestamp::from_millis(until.timestamp_millis()) {
+                    let _ = http
+                        .edit_member(
+                            guild,
+                            message.author.id,
+                            &serenity::EditMember::new()
+                                .disable_communication_until_datetime(timestamp),
+                            Some("auto-mod: message burst"),
+                        )
+                        .await;
+                }
+            }
+            let _ = db::security::record_event(
+                pool,
+                gid,
+                "spam",
+                Some(uid),
+                Some(action),
+                serde_json::json!({
+                    "max_msgs": mod_config.antispam_max_msgs,
+                    "interval_s": mod_config.antispam_interval_s,
+                }),
+            )
+            .await;
+            return Ok(());
+        }
+    }
+
+    award_xp(pool, http, guild, message.author.id, message).await
+}
+
+/// Records a message timestamp and reports whether the burst limit is hit.
+fn spam_burst(user: u64, now: i64, max_msgs: i64, interval_s: i64) -> bool {
+    let Ok(mut guard) = SPAM_HITS.lock() else {
+        return false;
+    };
+    let interval = interval_s.max(1);
+    if guard.len() > 1_000 {
+        guard.retain(|(_, hits)| hits.back().is_some_and(|t| now - *t <= interval));
+    }
+    let hits = match guard.iter().position(|(u, _)| *u == user) {
+        Some(index) => &mut guard[index].1,
+        None => {
+            let index = guard.len();
+            guard.push((user, VecDeque::new()));
+            &mut guard[index].1
+        }
+    };
+    hits.push_back(now);
+    while hits.front().is_some_and(|t| now - *t > interval) {
+        hits.pop_front();
+    }
+    hits.len() as i64 >= max_msgs.max(1)
+}
+
+/// Drops the burst history of a user after an action was applied.
+fn clear_spam(user: u64) {
+    if let Ok(mut guard) = SPAM_HITS.lock() {
+        guard.retain(|(u, _)| *u != user);
+    }
+}
+
+/// Extracts lowercase domains (without scheme and port) from plain text.
+fn domains_in(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = content;
+    while let Some(pos) = rest.find("://") {
+        let after = &rest[pos + 3..];
+        let domain: String = after
+            .chars()
+            .take_while(|c| !matches!(c, '/' | '?' | '#' | ' ' | '\n' | '\r' | '\t'))
+            .collect();
+        let domain = domain.split(':').next().unwrap_or_default().to_lowercase();
+        if !domain.is_empty() {
+            out.push(domain);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// Awards XP with the guild's cooldown and grants role rewards on level-up.
+async fn award_xp(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    guild: serenity::GuildId,
+    author: serenity::UserId,
+    message: &serenity::Message,
+) -> Result<(), Error> {
+    let gid = i64::try_from(guild.get()).unwrap_or(0);
+    let uid = i64::try_from(author.get()).unwrap_or(0);
+    let config = db::community::get_xp_config(pool, gid).await?;
+    if config.enabled == 0 {
+        return Ok(());
+    }
+    if config.cooldown_s > 0 {
+        let cooled_down = match db::community::get_xp_profile(pool, gid, uid).await? {
+            Some(profile) => match profile
+                .last_gain_at
+                .as_deref()
+                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            {
+                Some(last) => {
+                    (Utc::now() - last.with_timezone(&Utc)).num_seconds() >= config.cooldown_s
+                }
+                None => true,
+            },
+            None => true,
+        };
+        if !cooled_down {
+            return Ok(());
+        }
+    }
+    let gain = random_xp(config.xp_min, config.xp_max, message.id.get());
+    let (_xp, level, leveled_up) = db::community::add_xp(pool, gid, uid, gain).await?;
+    if leveled_up {
+        for (reward_level, role_id) in db::community::list_role_rewards(pool, gid).await? {
+            if reward_level == level {
+                let _ = http
+                    .add_member_role(
+                        guild,
+                        author,
+                        serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
+                        Some("level-up reward"),
+                    )
+                    .await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Lightweight pseudo-random XP gain within `[min, max]`.
+///
+/// Uses the message snowflake mixed with clock nanoseconds as entropy so the
+/// crate does not need a `rand` dependency; results still vary per message.
+fn random_xp(min: i64, max: i64, seed_base: u64) -> i64 {
+    if max <= min {
+        return min;
+    }
+    let nanos = u64::from(Utc::now().timestamp_subsec_nanos());
+    let seed = (seed_base ^ nanos.rotate_left(21)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let span = u64::try_from(max.saturating_sub(min).saturating_add(1)).unwrap_or(1);
+    min + i64::try_from(seed % span).unwrap_or(0)
+}
+
+/// Handles reaction-role toggles, giveaway entries and poll votes.
+///
+/// `remove` selects the reaction-removal path, which only revokes roles.
+async fn on_reaction(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    reaction: &serenity::Reaction,
+    remove: bool,
+) -> Result<(), Error> {
+    let Some(guild) = reaction.guild_id else {
+        return Ok(());
+    };
+    let Some(user) = reaction.user_id else {
+        return Ok(());
+    };
+    let serenity::ReactionType::Unicode(emoji) = &reaction.emoji else {
+        return Ok(());
+    };
+    let gid = i64::try_from(guild.get()).unwrap_or(0);
+    let uid = i64::try_from(user.get()).unwrap_or(0);
+    let msg_id = i64::try_from(reaction.message_id.get()).unwrap_or(0);
+
+    // Reaction roles: grant on reaction, revoke on removal.
+    for (mapped, role_id) in db::community::list_reaction_roles(pool, gid, msg_id).await? {
+        if mapped == *emoji {
+            let result = if remove {
+                http.remove_member_role(
+                    guild,
+                    user,
+                    serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
+                    Some("reaction role removed"),
+                )
+                .await
+            } else {
+                http.add_member_role(
+                    guild,
+                    user,
+                    serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
+                    Some("reaction role"),
+                )
+                .await
+            };
+            let _ = result;
+        }
+    }
+
+    if remove {
+        return Ok(());
+    }
+
+    // Giveaway entry via the configured giveaway emoji.
+    if emoji == GIVEAWAY_EMOJI {
+        for giveaway in db::community::list_active_giveaways(pool, gid).await? {
+            if giveaway.message_id == Some(msg_id) {
+                db::community::enter_giveaway(pool, giveaway.id, uid).await?;
+                break;
+            }
+        }
+        return Ok(());
+    }
+
+    // Poll votes: number emojis map to option indexes.
+    for option in 1..=10usize {
+        if emoji_for(option) != emoji {
+            continue;
+        }
+        for poll in db::community::list_active_polls(pool, gid).await? {
+            if poll.message_id == Some(msg_id) {
+                db::community::vote(pool, poll.id, uid, i64::try_from(option - 1).unwrap_or(0))
+                    .await?;
+                break;
+            }
+        }
+        break;
+    }
+    Ok(())
+}
+
+/// Opens a ticket channel from a `ticket_open:<category_id>` panel button.
+async fn on_component(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    interaction: &serenity::ComponentInteraction,
+) -> Result<(), Error> {
+    let Some(category_id) = interaction
+        .data
+        .custom_id
+        .strip_prefix(OPEN_PREFIX)
+        .and_then(|id| id.parse::<i64>().ok())
+    else {
+        return Ok(());
+    };
+    let Some(guild) = interaction.guild_id else {
+        return Ok(());
+    };
+    let gid = i64::try_from(guild.get()).unwrap_or(0);
+    let uid = i64::try_from(interaction.user.id.get()).unwrap_or(0);
+
+    // One open ticket per category and user.
+    let tickets = db::tickets::list_tickets(pool, gid, None, 500).await?;
+    if let Some(existing) = tickets
+        .iter()
+        .find(|t| t.creator_id == uid && t.category_id == category_id && t.status != "closed")
+    {
+        return respond(
+            http,
+            interaction,
+            &format!(
+                "Du hast bereits ein offenes Ticket: <#{}>.",
+                existing.channel_id
+            ),
+        )
+        .await;
+    }
+
+    let categories = db::tickets::list_categories(pool, gid).await?;
+    let Some(category) = categories.iter().find(|c| c.id == category_id) else {
+        return respond(
+            http,
+            interaction,
+            "Diese Ticket-Kategorie ist nicht mehr verfügbar.",
+        )
+        .await;
+    };
+
+    // Everyone denied, creator allowed; the bot keeps full access as creator.
+    let everyone = serenity::PermissionOverwrite {
+        allow: serenity::Permissions::empty(),
+        deny: serenity::Permissions::VIEW_CHANNEL,
+        kind: serenity::PermissionOverwriteType::Role(serenity::RoleId::new(guild.get())),
+    };
+    let creator = serenity::PermissionOverwrite {
+        allow: serenity::Permissions::VIEW_CHANNEL
+            | serenity::Permissions::SEND_MESSAGES
+            | serenity::Permissions::READ_MESSAGE_HISTORY
+            | serenity::Permissions::ATTACH_FILES
+            | serenity::Permissions::EMBED_LINKS,
+        deny: serenity::Permissions::empty(),
+        kind: serenity::PermissionOverwriteType::Member(interaction.user.id),
+    };
+
+    let prefix = category.prefix.as_deref().unwrap_or("ticket");
+    let name = channel_slug(&format!("{prefix}-{}", interaction.user.name));
+    let mut channel = guild
+        .create_channel(
+            http,
+            serenity::CreateChannel::new(name)
+                .kind(serenity::ChannelType::Text)
+                .permissions([everyone, creator])
+                .audit_log_reason("ticket opening"),
+        )
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-open", e))?;
+
+    let (_ticket_id, number) = db::tickets::create_ticket(
+        pool,
+        gid,
+        category_id,
+        i64::try_from(channel.id.get()).unwrap_or(0),
+        uid,
+        &format!("Ticket aus {}", category.name),
+        "medium",
+    )
+    .await?;
+
+    // Best effort: rename the channel to the per-guild ticket number.
+    let _ = channel
+        .edit(
+            http,
+            serenity::EditChannel::new().name(channel_slug(&format!("{prefix}-{number:04}"))),
+        )
+        .await;
+
+    let _ = serenity::ChannelId::new(channel.id.get())
+        .say(
+            http,
+            format!(
+                "Willkommen <@{}>! Ein Support-Team-Mitglied meldet sich so schnell wie möglich. Beschreibe dein Anliegen bitte so detailliert wie möglich.",
+                interaction.user.id
+            ),
+        )
+        .await;
+
+    respond(
+        http,
+        interaction,
+        &format!("Dein Ticket wurde erstellt: <#{}>.", channel.id.get()),
+    )
+    .await
+}
+
+/// Sends an ephemeral acknowledgement for a component interaction.
+async fn respond(
+    http: &serenity::Http,
+    interaction: &serenity::ComponentInteraction,
+    text: &str,
+) -> Result<(), Error> {
+    interaction
+        .create_response(
+            http,
+            serenity::CreateInteractionResponse::Message(
+                serenity::CreateInteractionResponseMessage::new()
+                    .content(text)
+                    .ephemeral(true),
+            ),
+        )
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-open", e))
+}
+
+/// Builds a Discord-safe channel-name slug from arbitrary text.
+fn channel_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(60));
+    let mut last_dash = false;
+    for ch in raw.chars().flat_map(char::to_lowercase) {
+        if out.len() >= 60 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("ticket");
+    }
+    out
+}
+/// Spawns a temporary voice channel when a member joins the configured trigger
+/// channel, and deletes it again once it has emptied out.
+///
+/// The departing member is located through the `temp_voice_state` owner record
+/// (serenity 0.12 does not expose the previous voice state), and the "is it
+/// empty" check counts the cached voice states *excluding* the departing user,
+/// so it stays correct regardless of whether the cache has already applied the
+/// current event.
+async fn on_voice_state(
+    pool: &SqlitePool,
+    cache: &serenity::Cache,
+    http: &serenity::Http,
+    vs: &serenity::VoiceState,
+) -> Result<(), Error> {
+    // Voice events only exist inside guilds.
+    let Some(guild_id) = vs.guild_id else {
+        return Ok(());
+    };
+    let gid = i64::try_from(guild_id.get()).unwrap_or(0);
+    let uid = i64::try_from(vs.user_id.get()).unwrap_or(0);
+    let current = vs.channel_id.map(|c| i64::try_from(c.get()).unwrap_or(0));
+
+    // Only act on guilds that configured a trigger channel.
+    let Some((trigger, template, user_limit, bitrate)) =
+        db::community::get_voice_config(pool, gid).await?
+    else {
+        return Ok(());
+    };
+    let trigger = trigger.unwrap_or(0);
+    if trigger == 0 {
+        return Ok(());
+    }
+
+    // Clean up a temp channel the user has left and that is now empty. The
+    // owner is always a real user (channels are only created for non-bots), so
+    // no bot check is needed here.
+    let mut owned = db::community::find_temp_voice_by_owner(pool, gid, uid).await?;
+    if let Some(owned_id) = owned {
+        if current != Some(owned_id) && is_voice_channel_empty(cache, guild_id, owned_id, uid) {
+            if let Err(e) = serenity::ChannelId::new(owned_id as u64).delete(http).await {
+                tracing::warn!(error = %e, owned_id, "failed to delete empty temp voice channel");
+            }
+            db::community::clear_temp_voice(pool, owned_id).await?;
+            owned = None;
+        }
+    }
+
+    // Spawn a temp channel when the user sits in the trigger channel and does
+    // not already occupy one of their own.
+    if current == Some(trigger) && owned.is_none() {
+        // The name template and the bot check need the member; fetch it over
+        // HTTP when the event did not carry it (common without GUILD_MEMBERS).
+        let member = match vs.member.clone() {
+            Some(m) => Some(m),
+            None => guild_id.member(http, vs.user_id).await.ok(),
+        };
+        if member.as_ref().is_some_and(|m| m.user.bot) {
+            return Ok(());
+        }
+        let display = member
+            .as_ref()
+            .map(|m| m.display_name().to_string())
+            .unwrap_or_else(|| uid.to_string());
+
+        let name = channel_slug(&template.replace("%user%", &display));
+        let channel = guild_id
+            .create_channel(
+                http,
+                serenity::CreateChannel::new(name)
+                    .kind(serenity::ChannelType::Voice)
+                    .user_limit(user_limit.max(0) as u32)
+                    .bitrate(bitrate.clamp(8_000, 384_000) as u32)
+                    .audit_log_reason("temporary voice channel"),
+            )
+            .await
+            .map_err(|e| AppError::subsystem("bot-voice-create", e))?;
+
+        let new_id = i64::try_from(channel.id.get()).unwrap_or(0);
+        db::community::set_temp_voice(pool, new_id, gid, uid).await?;
+
+        // Best effort: move the member into the freshly created channel.
+        if let Err(e) = guild_id.move_member(http, vs.user_id, channel.id).await {
+            tracing::warn!(error = %e, "failed to move member into temp voice channel");
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when no member other than `exclude_user` is connected to the
+/// voice channel `channel_id`.
+///
+/// Falls back to `false` (keep the channel) when the guild is not cached, so a
+/// channel that still has people in it is never deleted by accident.
+fn is_voice_channel_empty(
+    cache: &serenity::Cache,
+    guild_id: serenity::GuildId,
+    channel_id: i64,
+    exclude_user: i64,
+) -> bool {
+    let Some(guild) = cache.guild(guild_id) else {
+        return false;
+    };
+    let target = serenity::ChannelId::new(channel_id as u64);
+    let exclude = serenity::UserId::new(exclude_user as u64);
+    !guild
+        .voice_states
+        .values()
+        .any(|state| state.channel_id == Some(target) && state.user_id != exclude)
+}

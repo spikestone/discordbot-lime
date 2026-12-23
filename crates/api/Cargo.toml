@@ -8,12 +8,19 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-shared = { workspace = true }
+shared = { workspace = true, features = ["axum"] }
 db = { workspace = true }
+core = { workspace = true }
 axum = { workspace = true }
+tower-http = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
+secrecy = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

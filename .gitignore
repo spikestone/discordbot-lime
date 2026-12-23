@@ -21,3 +21,6 @@ dist/
 
 # Backups lokal
 /backups/
+
+# Lokale Datenbank (SQLite)
+/data/

@@ -4,6 +4,7 @@
 //! foundation layer of the workspace.
 
 pub mod config;
+pub mod crypto;
 pub mod error;
 
 pub use config::Config;
