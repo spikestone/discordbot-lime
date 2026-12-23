@@ -375,3 +375,17 @@ pub async fn prune_outbox(pool: &SqlitePool, before: &str) -> Result<u64> {
         .await?;
     Ok(res.rows_affected())
 }
+/// Loads one module's JSON config, if the module row exists.
+pub async fn get_module_config(
+    pool: &SqlitePool,
+    guild_id: i64,
+    module_key: &str,
+) -> Result<Option<serde_json::Value>> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT config FROM module WHERE guild_id = ?1 AND module_key = ?2")
+            .bind(guild_id)
+            .bind(module_key)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(config,)| serde_json::from_str(&config).unwrap_or_default()))
+}

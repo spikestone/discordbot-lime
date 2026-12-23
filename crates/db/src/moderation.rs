@@ -399,3 +399,12 @@ pub async fn prune_automod_hits(pool: &SqlitePool, window_s: i64) -> Result<u64>
         .await?;
     Ok(res.rows_affected())
 }
+/// Counts active moderation cases of a guild (stats collector).
+pub async fn count_cases(pool: &SqlitePool, guild_id: i64) -> Result<i64> {
+    let row: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM mod_case WHERE guild_id = ?1 AND active = 1")
+            .bind(guild_id)
+            .fetch_one(pool)
+            .await?;
+    Ok(row.0)
+}

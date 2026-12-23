@@ -30,6 +30,7 @@ use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
 use shared::config::Config;
 use shared::error::AppError;
+use shared::{i18n, phishing};
 use sqlx::SqlitePool;
 
 use crate::commands::community::{emoji_for, GIVEAWAY_EMOJI};
@@ -41,6 +42,9 @@ static SPAM_HITS: Mutex<Vec<(u64, VecDeque<i64>)>> = Mutex::new(Vec::new());
 
 /// Timeout applied to spam offenders, in seconds.
 const SPAM_TIMEOUT_SECS: i64 = 60;
+
+/// Accounts younger than this many days count towards the anti-raid ratio.
+const RAID_YOUNG_AGE_DAYS: i64 = 7;
 
 /// Poise framework context handed to [`handle`] for every gateway event.
 type Fw<'a> = poise::FrameworkContext<'a, Data, Error>;
@@ -128,21 +132,32 @@ async fn on_member_join(
 ) -> Result<(), Error> {
     let gid = i64::try_from(member.guild_id.get()).unwrap_or(0);
     let uid = i64::try_from(member.user.id.get()).unwrap_or(0);
+    let age_days = account_age_days(member.user.id.get());
 
-    // Always record joins: `joins_last_hour` powers raid detection.
+    // Always record joins: `joins_last_hour` powers raid detection. The
+    // event type encodes the young-account flag for the auto-lockdown ratio.
+    let young = age_days < RAID_YOUNG_AGE_DAYS;
+    let event_type = if young {
+        "member_join_young"
+    } else {
+        "member_join"
+    };
     db::security::record_event(
         pool,
         gid,
-        "guild_join",
+        event_type,
         Some(uid),
         None,
-        serde_json::json!({ "user": member.user.name }),
+        serde_json::json!({
+            "user": member.user.name,
+            "age_days": age_days,
+            "created_at": member.user.created_at().to_rfc3339(),
+        }),
     )
     .await?;
 
     // Anti-raid: log young accounts and flag join-rate spikes.
     let mod_config = db::moderation::get_config(pool, gid).await?;
-    let age_days = account_age_days(member.user.id.get());
     if mod_config.antiraid_enabled == 1 {
         if mod_config.min_account_age_days > 0 && age_days < mod_config.min_account_age_days {
             db::security::record_event(
@@ -174,6 +189,9 @@ async fn on_member_join(
         }
     }
 
+    // Auto-lockdown gate: a young-account-heavy join spike triggers it.
+    check_auto_lockdown(pool, cache, http, member).await?;
+
     // Auto roles from the `autorole` table, gated by minimum account age.
     for (role_id, min_age_days) in db::community::list_autoroles(pool, gid).await? {
         let age_ok = min_age_days <= 0 || age_days >= min_age_days;
@@ -190,33 +208,33 @@ async fn on_member_join(
     }
 
     // Welcome message plus the welcome-config auto role.
-    let Some(config) = db::community::get_welcome(pool, gid).await? else {
-        return Ok(());
-    };
-    if config.channel_id > 0 {
-        let (server, count) = cache
-            .guild(member.guild_id)
-            .map(|g| (g.name.to_string(), g.member_count))
-            .unwrap_or_default();
-        let text = config
-            .message
-            .unwrap_or_else(|| "Willkommen %user% auf **%server%**!".to_string())
-            .replace("%user%", &format!("<@{}>", member.user.id))
-            .replace("%server%", &server)
-            .replace("%member_count%", &count.to_string());
-        let _ = serenity::ChannelId::new(u64::try_from(config.channel_id).unwrap_or(0))
-            .say(http, text)
-            .await;
-    }
-    if let Some(role_id) = config.auto_role_id {
-        let _ = http
-            .add_member_role(
-                member.guild_id,
-                member.user.id,
-                serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
-                Some("welcome auto role"),
-            )
-            .await;
+    if let Some(config) = db::community::get_welcome(pool, gid).await? {
+        if config.channel_id > 0 {
+            let (server, count) = cache
+                .guild(member.guild_id)
+                .map(|g| (g.name.to_string(), g.member_count))
+                .unwrap_or_default();
+            let lang = guild_language(pool, gid).await;
+            let text = config
+                .message
+                .unwrap_or_else(|| i18n::t(&lang, "welcome_default"))
+                .replace("%user%", &format!("<@{}>", member.user.id))
+                .replace("%server%", &server)
+                .replace("%member_count%", &count.to_string());
+            let _ = serenity::ChannelId::new(u64::try_from(config.channel_id).unwrap_or(0))
+                .say(http, text)
+                .await;
+        }
+        if let Some(role_id) = config.auto_role_id {
+            let _ = http
+                .add_member_role(
+                    member.guild_id,
+                    member.user.id,
+                    serenity::RoleId::new(u64::try_from(role_id).unwrap_or(0)),
+                    Some("welcome auto role"),
+                )
+                .await;
+        }
     }
     Ok(())
 }
@@ -310,7 +328,11 @@ async fn check_automod_rules(
     let gid = i64::try_from(guild.get()).unwrap_or(0);
     let rules = db::moderation::list_automod_rules(pool, gid).await?;
     let content = message.content.to_lowercase();
-    for rule in rules.iter().filter(|r| r.enabled == 1) {
+    for rule in rules
+        .iter()
+        // `raid` rules are evaluated on member joins, not on messages.
+        .filter(|r| r.enabled == 1 && r.rule_type != "raid")
+    {
         let config: serde_json::Value =
             serde_json::from_str(&rule.config).unwrap_or_else(|_| serde_json::json!({}));
         let hits: i64 = if rule.rule_type == "invite" {
@@ -358,6 +380,96 @@ async fn check_automod_rules(
     Ok(false)
 }
 
+/// Resolves the guild's configured language (module config, else English).
+/// Shared with the slash commands via [`crate::commands`].
+pub(crate) async fn guild_language(pool: &SqlitePool, guild_id: i64) -> String {
+    db::system::get_module_config(pool, guild_id, "language")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| {
+            v.get("locale")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "en".to_string())
+}
+
+/// Anti-raid auto-lockdown gate for a freshly joined member.
+///
+/// Records nothing itself (the join is already logged by [`on_member_join`]);
+/// instead it evaluates the guild's anti-raid rule after each join and — when
+/// the one-hour join rate crosses the rule's threshold and at least half of
+/// those joins are young accounts — engages the guild lockdown and posts an
+/// alert in the guild's first text channel.
+async fn check_auto_lockdown(
+    pool: &SqlitePool,
+    cache: &serenity::Cache,
+    http: &serenity::Http,
+    member: &serenity::Member,
+) -> Result<(), Error> {
+    let gid = member.guild_id.get();
+    // The rule list is small; fetch it once per join.
+    let rules = db::moderation::list_automod_rules(pool, i64::try_from(gid).unwrap_or(0)).await?;
+    let Some(rule) = rules
+        .iter()
+        .find(|r| r.rule_type == "raid" && r.enabled == 1)
+    else {
+        return Ok(());
+    };
+    let one_hour_ago = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let guild_i = i64::try_from(gid).unwrap_or(0);
+    let joins = db::security::count_events_since(pool, guild_i, "member_join", &one_hour_ago)
+        .await?
+        + db::security::count_events_since(pool, guild_i, "member_join_young", &one_hour_ago)
+            .await?;
+    if joins < rule.threshold.max(1) {
+        return Ok(());
+    }
+    let young_joins =
+        db::security::count_events_since(pool, guild_i, "member_join_young", &one_hour_ago).await?;
+    if (young_joins as f64) / (joins as f64) < 0.5 {
+        return Ok(());
+    }
+    db::security::set_lockdown(pool, guild_i, true, None, Some("auto anti-raid")).await?;
+    db::security::record_event(
+        pool,
+        guild_i,
+        "lockdown_auto",
+        None,
+        Some("auto-lockdown engaged"),
+        serde_json::json!({ "joins_last_hour": joins }),
+    )
+    .await?;
+    let lang = guild_language(pool, guild_i).await;
+    let text = i18n::t_with(
+        &lang,
+        "auto_lockdown_notice",
+        &[
+            ("joins", &joins.to_string()),
+            (
+                "ratio",
+                &format!("{:.0}%", (young_joins as f64 / joins as f64) * 100.0),
+            ),
+        ],
+    );
+    // Post the alert in the guild's first text channel, when reachable.
+    // The id is extracted up front so no cache reference is held across awaits
+    // (that would make the future non-Send).
+    let text_channel = cache.guild(member.guild_id).and_then(|g| {
+        g.channels
+            .iter()
+            .find(|(_, ch)| ch.kind == serenity::ChannelType::Text)
+            .map(|(id, _)| *id)
+    });
+    if let Some(id) = text_channel {
+        let _ = id
+            .send_message(http, serenity::CreateMessage::new().content(text))
+            .await;
+    }
+    Ok(())
+}
+
 /// Enforces the lockdown, runs the auto-mod checks and awards XP.
 async fn on_message(
     pool: &SqlitePool,
@@ -393,6 +505,39 @@ async fn on_message(
                 &Utc::now().to_rfc3339(),
             )
             .await;
+        }
+    }
+
+    // Phishing: delete high-confidence findings, log them and alert the channel.
+    if !message.content.is_empty() {
+        let lang = guild_language(pool, gid).await;
+        for finding in phishing::inspect_text(&message.content) {
+            if !finding.kind.is_threat() {
+                continue;
+            }
+            let _ = message.delete(http).await;
+            let _ = db::security::record_event(
+                pool,
+                gid,
+                "phishing",
+                Some(uid),
+                Some(finding.kind.name()),
+                serde_json::json!({
+                    "host": finding.host,
+                    "kind": finding.kind.name(),
+                    "channel_id": i64::try_from(message.channel_id.get()).unwrap_or(0),
+                }),
+            )
+            .await;
+            let text = i18n::t_with(
+                &lang,
+                "phishing_detected",
+                &[("host", &finding.host), ("kind", finding.kind.name())],
+            );
+            let _ = message
+                .channel_id
+                .send_message(http, serenity::CreateMessage::new().content(text))
+                .await;
         }
     }
 
@@ -711,6 +856,7 @@ async fn open_ticket(
     };
     let gid = i64::try_from(guild.get()).unwrap_or(0);
     let uid = i64::try_from(interaction.user.id.get()).unwrap_or(0);
+    let lang = guild_language(pool, gid).await;
 
     // One open ticket per category and user.
     let tickets = db::tickets::list_tickets(pool, gid, None, 500).await?;
@@ -721,9 +867,10 @@ async fn open_ticket(
         return respond(
             http,
             interaction,
-            &format!(
-                "Du hast bereits ein offenes Ticket: <#{}>.",
-                existing.channel_id
+            &i18n::t_with(
+                &lang,
+                "ticket_exists",
+                &[("channel", &existing.channel_id.to_string())],
             ),
         )
         .await;
@@ -731,12 +878,7 @@ async fn open_ticket(
 
     let categories = db::tickets::list_categories(pool, gid).await?;
     let Some(category) = categories.iter().find(|c| c.id == category_id) else {
-        return respond(
-            http,
-            interaction,
-            "Diese Ticket-Kategorie ist nicht mehr verfügbar.",
-        )
-        .await;
+        return respond(http, interaction, &i18n::t(&lang, "ticket_unavailable")).await;
     };
 
     // Everyone denied, creator allowed; the bot keeps full access as creator.
@@ -788,20 +930,21 @@ async fn open_ticket(
         .await;
 
     let claim = serenity::CreateButton::new(format!("{CLAIM_PREFIX}{ticket_id}"))
-        .label("Übernehmen")
+        .label(i18n::t(&lang, "ticket_claim_label"))
         .style(serenity::ButtonStyle::Success)
         .emoji(serenity::ReactionType::Unicode("🙋".into()));
     let close = serenity::CreateButton::new(format!("{CLOSE_PREFIX}{ticket_id}"))
-        .label("Schließen")
+        .label(i18n::t(&lang, "ticket_close_label"))
         .style(serenity::ButtonStyle::Danger)
         .emoji(serenity::ReactionType::Unicode("🔒".into()));
     let _ = serenity::ChannelId::new(channel.id.get())
         .send_message(
             http,
             serenity::CreateMessage::new()
-                .content(format!(
-                    "Willkommen <@{}>! Ein Support-Team-Mitglied meldet sich so schnell wie möglich. Beschreibe dein Anliegen bitte so detailliert wie möglich.",
-                    interaction.user.id
+                .content(i18n::t_with(
+                    &lang,
+                    "ticket_welcome",
+                    &[("user", &interaction.user.id.get().to_string())],
                 ))
                 .components(vec![serenity::CreateActionRow::Buttons(vec![claim, close])]),
         )
@@ -810,7 +953,11 @@ async fn open_ticket(
     respond(
         http,
         interaction,
-        &format!("Dein Ticket wurde erstellt: <#{}>.", channel.id.get()),
+        &i18n::t_with(
+            &lang,
+            "ticket_created",
+            &[("channel", &channel.id.get().to_string())],
+        ),
     )
     .await
 }
@@ -824,22 +971,18 @@ async fn ticket_action(
     ticket_id: i64,
 ) -> Result<(), Error> {
     let Some(ticket) = db::tickets::get_ticket(pool, ticket_id).await? else {
-        return respond(
-            http,
-            interaction,
-            "Dieses Ticket ist nicht (mehr) vorhanden.",
+        let lang = guild_language(
+            pool,
+            i64::try_from(interaction.guild_id.map_or(0, |g| g.get())).unwrap_or(0),
         )
         .await;
+        return respond(http, interaction, &i18n::t(&lang, "ticket_missing")).await;
     };
+    let lang = guild_language(pool, ticket.guild_id).await;
     let chan_u64 = interaction.channel_id.get();
     let chan = i64::try_from(chan_u64).unwrap_or(0);
     if ticket.channel_id != chan {
-        return respond(
-            http,
-            interaction,
-            "Dieser Button gehört zu einem anderen Ticket.",
-        )
-        .await;
+        return respond(http, interaction, &i18n::t(&lang, "ticket_wrong_ticket")).await;
     }
     let uid = i64::try_from(interaction.user.id.get()).unwrap_or(0);
     let is_admin = interaction
@@ -848,15 +991,10 @@ async fn ticket_action(
         .and_then(|m| m.permissions)
         .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
     if !ticket_may_act(pool, &ticket, uid, is_admin).await? {
-        return respond(
-            http,
-            interaction,
-            "Nur der Ersteller oder berechtigte Team-Mitglieder dürfen das.",
-        )
-        .await;
+        return respond(http, interaction, &i18n::t(&lang, "ticket_no_permission")).await;
     }
     if ticket.status == "closed" {
-        return respond(http, interaction, "Dieses Ticket ist bereits geschlossen.").await;
+        return respond(http, interaction, &i18n::t(&lang, "ticket_already_closed")).await;
     }
 
     if action == "claim" {
@@ -864,32 +1002,36 @@ async fn ticket_action(
             return respond(
                 http,
                 interaction,
-                &format!(
-                    "Wird bereits von <@{}> betreut.",
-                    ticket.assigned_to.unwrap_or(0)
+                &i18n::t_with(
+                    &lang,
+                    "ticket_claimed_by_other",
+                    &[("user", &ticket.assigned_to.unwrap_or(0).to_string())],
                 ),
             )
             .await;
         }
         db::tickets::set_status(pool, ticket.id, "claimed", Some(uid), None).await?;
-        let msg =
-            serenity::CreateMessage::new().content(format!("🙋 Ticket von <@{uid}> übernommen."));
+        let msg = serenity::CreateMessage::new().content(i18n::t_with(
+            &lang,
+            "ticket_claimed",
+            &[("user", &uid.to_string())],
+        ));
         let _ = serenity::ChannelId::new(chan_u64)
             .send_message(http, msg)
             .await;
-        return respond(http, interaction, "Du hast das Ticket übernommen.").await;
+        return respond(http, interaction, &i18n::t(&lang, "ticket_claim_done")).await;
     }
 
     // Close: mark closed, generate the transcript, announce, then remove the
     // channel.
     db::tickets::set_status(pool, ticket.id, "closed", None, Some(uid)).await?;
     crate::transcript::generate_and_post(pool, http, &ticket, Some(uid)).await?;
-    let msg = serenity::CreateMessage::new().content("🔒 Ticket wird geschlossen…");
+    let msg = serenity::CreateMessage::new().content(i18n::t(&lang, "ticket_closing"));
     let _ = serenity::ChannelId::new(chan_u64)
         .send_message(http, msg)
         .await;
     let _ = serenity::ChannelId::new(chan_u64).delete(http).await;
-    respond(http, interaction, "Ticket wurde geschlossen.").await
+    respond(http, interaction, &i18n::t(&lang, "ticket_closed")).await
 }
 
 /// True when the user may claim/close the ticket: creator, guild admin, or a

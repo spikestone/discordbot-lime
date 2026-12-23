@@ -185,8 +185,9 @@ pub async fn list_rules(
     })).collect::<Vec<_>>() })))
 }
 
-/// Valid rule types (mirrors the bot's `/automod add` command).
-const RULE_TYPES: &[&str] = &["word", "invite"];
+/// Valid rule types (mirrors the bot's `/automod add` command, plus the
+/// `raid` rule type the bot's auto-lockdown gate evaluates on member joins).
+const RULE_TYPES: &[&str] = &["word", "invite", "raid"];
 /// Valid auto-actions (mirrors the bot's `/automod add` command).
 const RULE_ACTIONS: &[&str] = &["warn", "timeout", "kick", "ban", "none"];
 
@@ -236,7 +237,7 @@ pub async fn create_rule(
     if !RULE_TYPES.contains(&body.rule_type.as_str()) {
         return Ok((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "rule_type must be 'word' or 'invite'" })),
+            Json(json!({ "error": "rule_type must be 'word', 'invite' or 'raid'" })),
         ));
     }
     if !RULE_ACTIONS.contains(&body.action.as_str()) {

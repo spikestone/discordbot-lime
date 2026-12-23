@@ -158,10 +158,30 @@ pub async fn joins_last_hour(pool: &SqlitePool, guild_id: i64) -> Result<i64> {
     let row: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM security_event
           WHERE guild_id = ?1
-            AND event_type = 'guild_join'
+            AND event_type IN ('guild_join', 'member_join', 'member_join_young')
             AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 hour')",
     )
     .bind(guild_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.0)
+}
+/// Counts security events of one type since an ISO-8601 timestamp.
+///
+/// Used by the anti-raid auto-lockdown to compute the young-account ratio.
+pub async fn count_events_since(
+    pool: &SqlitePool,
+    guild_id: i64,
+    event_type: &str,
+    since: &str,
+) -> Result<i64> {
+    let row: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM security_event
+          WHERE guild_id = ?1 AND event_type = ?2 AND created_at >= ?3",
+    )
+    .bind(guild_id)
+    .bind(event_type)
+    .bind(since)
     .fetch_one(pool)
     .await?;
     Ok(row.0)

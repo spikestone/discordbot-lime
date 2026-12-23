@@ -97,7 +97,12 @@ pub async fn close(ctx: Context<'_>) -> Result<(), Error> {
         Some(i64::try_from(ctx.author().id.get()).unwrap_or(0)),
     )
     .await?;
-    ctx.say("Ticket wird geschlossen…")
+    let lang = crate::events::guild_language(
+        &ctx.data().pool,
+        i64::try_from(ctx.guild_id().map_or(0, |g| g.get())).unwrap_or(0),
+    )
+    .await;
+    ctx.say(shared::i18n::t(&lang, "ticket_closing"))
         .await
         .map_err(|e| AppError::subsystem("bot-ticket-close", e))?;
     if let Some(channel) = ctx.guild_channel().await {
