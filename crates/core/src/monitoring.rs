@@ -105,6 +105,29 @@ pub async fn collect(pool: &SqlitePool, database_url: &str) -> Result<Metrics> {
             .await?;
         }
     }
+
+    // Backup retention: the backups_loop prunes periodically; here we only
+    // record bookkeeping info so the dashboard can show the last run.
+    if let Some(last) = db::system::get_system_info(pool, "backup_last").await? {
+        if let Ok(last_dt) = chrono::DateTime::parse_from_rfc3339(&last) {
+            let age_h = (chrono::Utc::now() - last_dt.with_timezone(&chrono::Utc)).num_hours();
+            if age_h >= 6 {
+                // Backups are overdue; the next scheduled run will prune.
+                db::system::notify(
+                    pool,
+                    None,
+                    "backup",
+                    "info",
+                    "Backup fällig",
+                    &format!(
+                        "Letztes Backup ist {age_h} h her — nächster Lauf bereinigt alte Dateien."
+                    ),
+                )
+                .await?;
+            }
+        }
+    }
+
     Ok(m)
 }
 

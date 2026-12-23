@@ -145,9 +145,9 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 
 - [x] **Relationale Datenbank** — 40 Tabellen vorhanden + Repository-Layer in `crates/db` (moderation, security, servers, tickets, community, rbac, users, sessions, system; ~2.600 Zeilen). Fehlt: Integrationstests (siehe Qualitätssicherung)
 - [~] **Unbegrenzte Speicherung & saubere Migrationen** — sqlx-Migrations-Setup funktioniert ✓, FK-Cascades ✓, keine Retention-Logik (= entspricht Ziel)
-- [x] **System-Monitoring (CPU, RAM, DB, Latenz, Fehler)** — Collector-Loop (alle 2 min) in `workers` + `core::monitoring::collect` (RSS, System-Mem, Load, Guild-/Ticket-Zähler) + `/system/metrics` ✓
+- [x] **System-Monitoring (CPU, RAM, DB, Latenz, Fehler)** — Collector-Loop (alle 2 min) in `workers` + `core::monitoring::collect` (RSS, System-Mem, Load, Guild-/Ticket-Zähler) + `/system/metrics` ✓. Neu: Backup-Fälligkeitserkennung in `collect` (Notification, wenn letztes Backup > 6 h her) + Uptime-Tracking (`core::uptime`: Start-Zeit + Restart-Zähler in `system_info`, registriert beim Prozessstart in `server::main`) + `/system/uptime` (bot-owner) ✓
 - [~] **Sicheres Logging** — Secrets nie geloggt (Unit-Test ✓), strukturiertes Logging ✓. Fehlt: Unterbindung privater Inhalte (Message-Content-Filter), Redaction-Schicht
-- [x] **Backup-System (wöchentlich + manuell, Integritätsprüfung)** — Worker-Loop (alle 6 h) + manueller Trigger `/system/backup`; `VACUUM INTO` + SHA-256 + `verify_backup` + Pruning (`BACKUP_KEEP`) ✓
+- [x] **Backup-System (wöchentlich + manuell, Integritätsprüfung)** — Worker-Loop (alle 6 h) + manueller Trigger `/system/backup`; `VACUUM INTO` + SHA-256 + `verify_backup` + Pruning (`BACKUP_KEEP`) ✓. Neu: `/ping` prüft zusaetzlich die lokale API (`/healthz`) und meldet Status in Discord ✓
 - [~] **Restore-Funktion (gesamt / pro Server / pro Modul)** — Gesamt-Restore vorhanden (`core::backup::restore_backup`) ✓. Fehlt: granular (pro Server/Modul)
 - [~] **Benachrichtigungen (Discord, Dashboard-Alerts)** — Vorhanden: Monitoring erzeugt Anomalie-Notifications (throttled), Feed-Endpoint `/system/notifications` ✓. Fehlt: Discord-Versand, weitere Erzeuger
 - [ ] **Installationsskript & Update-Hinweis** — Fehlt: `install.sh`, `update.sh` mit Pre-Update-Backup (`backup_type='pre_update'` vorbereitet)
@@ -166,8 +166,8 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 | 4. Ticketsystem | 9 | 0 | 0 |
 | 5. Dashboard & i18n | 0 | 0 | 7 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
-| 7. DB, Monitoring & Ops | 3 | 6 | 1 |
-| **Gesamt** | **27** | **18** | **11** |
+| 7. DB, Monitoring & Ops | 4 | 5 | 1 |
+| **Gesamt** | **28** | **17** | **11** |
 
 > Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
 > unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen

@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/community/modules", get(routes::community::modules))
         .route("/system/metrics", get(routes::system::metrics))
+        .route("/system/uptime", get(routes::system::uptime))
         .route(
             "/system/apikeys",
             get(routes::system::list_api_keys).post(routes::system::create_api_key),

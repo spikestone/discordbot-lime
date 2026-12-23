@@ -6,6 +6,7 @@
 
 pub mod backup;
 pub mod monitoring;
+pub mod uptime;
 
 /// Returns the crate name and version (used by the health endpoint).
 #[must_use]

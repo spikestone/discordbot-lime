@@ -30,14 +30,36 @@ pub type Error = AppError;
 /// Command context shorthand.
 pub type Context<'a> = poise::Context<'a, Data, Error>;
 
-/// Smoke-test command verifying the bot connection end to end.
+/// Smoke-test command verifying the bot connection end to end, including
+/// the local HTTP API.
 #[poise::command(
     slash_command,
     description_localized("de", "Bot-Erreichbarkeit prüfen"),
     description_localized("en-US", "Check bot responsiveness")
 )]
 async fn ping(ctx: Context<'_>) -> std::result::Result<(), Error> {
-    ctx.say("Pong!")
+    // Best-effort healthcheck of the API server; failures are reported but
+    // never fail the command itself.
+    let url = format!("http://{}/healthz", ctx.data().config.dashboard_bind);
+    let health = async {
+        let resp = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .map_err(|e| AppError::subsystem("bot-ping-client", e))?
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| AppError::subsystem("bot-ping", e))?;
+        let status = resp.status();
+        Ok::<bool, Error>(status.is_success())
+    }
+    .await;
+    let text = match health {
+        Ok(true) => "✅ API erreichbar".to_string(),
+        Ok(false) => "⚠️ API antwortet mit Fehlerstatus".to_string(),
+        Err(_) => "⚠️ API nicht erreichbar".to_string(),
+    };
+    ctx.say(format!("Pong! {text}"))
         .await
         .map_err(|e| AppError::subsystem("bot-ping", e))?;
     Ok(())

@@ -48,6 +48,8 @@ async fn run() -> Result<()> {
     // Database: pool + migrations.
     let pool = Arc::new(db::create_pool(&config.database_url_exposed()).await?);
     db::run_migrations(&pool).await?;
+    // Uptime bookkeeping (start time + restart counter in `system_info`).
+    core::uptime::record_start(&pool).await?;
 
     // Shutdown coordination: one signal watcher fans out to API + workers.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

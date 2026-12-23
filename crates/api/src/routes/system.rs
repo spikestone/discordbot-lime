@@ -21,6 +21,23 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
     }))
 }
 
+/// GET /api/v1/system/uptime — uptime snapshot (bot owner only).
+pub async fn uptime(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> shared::error::Result<impl IntoResponse> {
+    if !user.is_bot_owner {
+        return Err(AppError::Forbidden("bot owner only".into()));
+    }
+    let u = core::uptime::get(&state.pool).await?;
+    Ok(Json(json!({
+        "started_at": u.started_at,
+        "seconds": u.seconds,
+        "human": u.human,
+        "restarts": u.restarts,
+    })))
+}
+
 /// GET /api/v1/system/metrics — latest monitoring snapshot.
 pub async fn metrics(
     State(state): State<AppState>,

@@ -109,6 +109,16 @@ pub fn prune_old_backups(backup_dir: &str, keep: i64) -> Result<Vec<String>> {
     Ok(removed)
 }
 
+/// Prunes backups older than `keep` days and returns how many were removed.
+/// Convenience wrapper around [`prune_old_backups`] for callers that only
+/// need the count (e.g. the monitoring loop).
+///
+/// # Errors
+/// Forwarded from the filesystem / [`prune_old_backups`].
+pub fn prune_and_count(backup_dir: &str, keep: i64) -> Result<usize> {
+    prune_old_backups(backup_dir, keep).map(|removed| removed.len())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
