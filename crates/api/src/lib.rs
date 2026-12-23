@@ -57,6 +57,12 @@ pub fn router(state: AppState) -> Router {
             "/moderation/config",
             get(routes::moderation::get_config).put(routes::moderation::put_config),
         )
+        .route(
+            "/moderation/rules",
+            get(routes::moderation::list_rules)
+                .post(routes::moderation::create_rule)
+                .delete(routes::moderation::delete_rule),
+        )
         .route("/tickets", get(routes::tickets::list))
         .route("/tickets/detail", get(routes::tickets::detail))
         .route("/tickets/status", post(routes::tickets::set_status))

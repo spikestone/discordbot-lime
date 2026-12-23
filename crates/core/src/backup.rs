@@ -140,4 +140,38 @@ mod tests {
         let removed = prune_old_backups("/nonexistent-dir-xyz", 7).expect("ok");
         assert!(removed.is_empty());
     }
+
+    #[test]
+    fn prune_and_count_removes_only_old_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "dlb-prune-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().expect("nanos")
+        ));
+        std::fs::create_dir(&dir).expect("create dir");
+        let dir_str = dir.to_str().expect("utf-8 path").to_string();
+
+        // Old backup (well past the keep window) + fresh backup + unrelated file.
+        let old = dir.join("backup-20200101-000000-old.db");
+        let fresh_name = format!(
+            "backup-{}-fresh.db",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        );
+        let fresh = dir.join(&fresh_name);
+        let other = dir.join("random.txt");
+        std::fs::write(&old, b"x").expect("write old");
+        std::fs::write(&fresh, b"x").expect("write fresh");
+        std::fs::write(&other, b"x").expect("write other");
+
+        assert_eq!(prune_and_count(&dir_str, 7).expect("prune"), 1);
+
+        assert!(!old.exists(), "old backup should be removed");
+        assert!(fresh.exists(), "fresh backup should be kept");
+        assert!(other.exists(), "unrelated file should be kept");
+
+        // Second run finds nothing left to remove.
+        assert_eq!(prune_and_count(&dir_str, 7).expect("prune again"), 0);
+
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
 }

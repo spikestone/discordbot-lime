@@ -162,3 +162,138 @@ pub async fn put_config(
     .await?;
     Ok((StatusCode::OK, Json(json!({ "status": "updated" }))))
 }
+
+/// GET /api/v1/moderation/rules?guild_id= — auto-mod rules of a guild.
+pub async fn list_rules(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<GuildQuery>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, q.guild_id).await?;
+    if !user.has("moderation.view", &perms) {
+        return Err(AppError::Forbidden("missing permission".into()));
+    }
+    let rules = db::moderation::list_automod_rules(&state.pool, q.guild_id).await?;
+    Ok(Json(json!({ "rules": rules.iter().map(|r| json!({
+        "id": r.id,
+        "rule_type": r.rule_type,
+        "threshold": r.threshold,
+        "window_s": r.window_s,
+        "action": r.action,
+        "config": serde_json::from_str::<serde_json::Value>(&r.config).unwrap_or_default(),
+        "enabled": r.enabled == 1,
+    })).collect::<Vec<_>>() })))
+}
+
+/// Valid rule types (mirrors the bot's `/automod add` command).
+const RULE_TYPES: &[&str] = &["word", "invite"];
+/// Valid auto-actions (mirrors the bot's `/automod add` command).
+const RULE_ACTIONS: &[&str] = &["warn", "timeout", "kick", "ban", "none"];
+
+/// Body of rule creation.
+#[derive(Debug, Deserialize)]
+pub struct RuleBody {
+    /// Guild scope.
+    pub guild_id: i64,
+    /// `word` or `invite`.
+    pub rule_type: String,
+    /// Hits within the window that trigger the action.
+    #[serde(default = "default_threshold")]
+    pub threshold: i64,
+    /// Time window in seconds.
+    #[serde(default = "default_window")]
+    pub window_s: i64,
+    /// `warn` | `timeout` | `kick` | `ban` | `none`.
+    #[serde(default = "default_rule_action")]
+    pub action: String,
+    /// Filter terms (required for `word` rules, ignored for `invite`).
+    #[serde(default)]
+    pub words: Vec<String>,
+}
+
+fn default_threshold() -> i64 {
+    1
+}
+
+fn default_window() -> i64 {
+    60
+}
+
+fn default_rule_action() -> String {
+    "warn".to_string()
+}
+
+/// POST /api/v1/moderation/rules — create an auto-mod rule.
+pub async fn create_rule(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::Json(body): axum::Json<RuleBody>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, body.guild_id).await?;
+    if !user.has("moderation.manage", &perms) {
+        return Err(AppError::Forbidden("missing permission".into()));
+    }
+    if !RULE_TYPES.contains(&body.rule_type.as_str()) {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "rule_type must be 'word' or 'invite'" })),
+        ));
+    }
+    if !RULE_ACTIONS.contains(&body.action.as_str()) {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "action must be one of warn | timeout | kick | ban | none" })),
+        ));
+    }
+    if body.threshold < 1 || body.window_s < 1 {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "threshold and window_s must be >= 1" })),
+        ));
+    }
+    if body.rule_type == "word" && body.words.is_empty() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "word rules need at least one word" })),
+        ));
+    }
+    let config = serde_json::to_string(&json!({ "words": body.words }))
+        .map_err(|e| AppError::subsystem("automod-rule-config", e))?;
+    let id = db::moderation::create_automod_rule(
+        &state.pool,
+        body.guild_id,
+        &body.rule_type,
+        body.threshold,
+        body.window_s,
+        &body.action,
+        &config,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(json!({ "rule_id": id }))))
+}
+
+/// Query for rule deletion.
+#[derive(Debug, Deserialize)]
+pub struct RuleIdQuery {
+    /// Guild scope.
+    pub guild_id: i64,
+    /// Rule id.
+    pub rule_id: i64,
+}
+
+/// DELETE /api/v1/moderation/rules?guild_id=&rule_id= — delete an auto-mod rule.
+pub async fn delete_rule(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<RuleIdQuery>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, q.guild_id).await?;
+    if !user.has("moderation.manage", &perms) {
+        return Err(AppError::Forbidden("missing permission".into()));
+    }
+    let removed = db::moderation::delete_automod_rule(&state.pool, q.guild_id, q.rule_id).await?;
+    if !removed {
+        return Err(AppError::NotFound("rule not found".into()));
+    }
+    Ok((StatusCode::OK, Json(json!({ "status": "deleted" }))))
+}
