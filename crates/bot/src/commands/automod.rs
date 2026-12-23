@@ -302,7 +302,7 @@ pub async fn rule_list(ctx: Context<'_>) -> Result<(), Error> {
             },
         ));
     }
-    ctx.say(lines.join("\\n"))
+    ctx.say(lines.join("\n"))
         .await
         .map_err(|e| AppError::subsystem("bot-automod-rule-list", e))?;
     Ok(())

@@ -269,7 +269,7 @@ pub async fn note(
                     .iter()
                     .map(|(author, text, ts)| format!("• <@{author}> ({ts}): {text}"))
                     .collect();
-                ctx.say(format!("**Interne Notizen**\\n{}", lines.join("\\n")))
+                ctx.say(format!("**Interne Notizen**\n{}", lines.join("\n")))
                     .await
                     .map_err(|e| AppError::subsystem("bot-ticket-note", e))?;
             }
