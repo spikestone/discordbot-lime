@@ -1098,3 +1098,185 @@ async fn removing_a_guild_cascades_all_data() {
         .expect("categories")
         .is_empty());
 }
+// ============================================================
+// Phase-1 additions: server stats, automod hit window, discord outbox
+// ============================================================
+
+#[tokio::test]
+async fn server_stat_snapshots_are_recorded_listed_and_pruned() {
+    let pool = setup(&[1]).await;
+    let counts = db::servers::StatCounts {
+        member_count: 42,
+        human_count: 40,
+        channel_count: 12,
+        role_count: 8,
+        ticket_open: 3,
+        case_count: 7,
+    };
+
+    // No snapshot yet.
+    assert!(db::servers::latest_stat(&pool, 1)
+        .await
+        .expect("latest")
+        .is_none());
+
+    // Record three snapshots; backdate the two older ones (keep the newest fresh).
+    let first = db::servers::record_stat(&pool, 1, &counts)
+        .await
+        .expect("stat 1");
+    let mid = db::servers::record_stat(&pool, 1, &counts)
+        .await
+        .expect("stat 2");
+    db::servers::record_stat(&pool, 1, &counts)
+        .await
+        .expect("stat 3");
+    sqlx::query("UPDATE server_stat SET captured_at = '2020-01-01T00:00:00Z' WHERE id IN (?1, ?2)")
+        .bind(first)
+        .bind(mid)
+        .execute(&pool)
+        .await
+        .expect("backdate");
+
+    let stats = db::servers::list_stats(&pool, 1, 10).await.expect("list");
+    assert_eq!(stats.len(), 3);
+    assert_eq!(stats[0].member_count, 42);
+    assert_eq!(stats[0].human_count, 40);
+    assert_eq!(stats[0].ticket_open, 3);
+    assert_eq!(stats[0].case_count, 7);
+
+    let latest = db::servers::latest_stat(&pool, 1)
+        .await
+        .expect("latest")
+        .expect("row");
+    assert_eq!(latest.id, stats[0].id);
+    assert!(latest.captured_at.as_str() > "2020-01-01T00:00:00Z");
+
+    // Prune with cutoff 2026 and keep=1: both 2020 rows are candidates, but the
+    // newest candidate is retained -> exactly one removed.
+    let removed = db::servers::prune_stats(&pool, "2026-01-01T00:00:00Z", 1)
+        .await
+        .expect("prune");
+    assert_eq!(removed, 1);
+    assert_eq!(
+        db::servers::list_stats(&pool, 1, 10)
+            .await
+            .expect("list")
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn automod_hit_window_tracking_and_pruning() {
+    let pool = setup(&[1]).await;
+    let rule_id = db::moderation::create_automod_rule(&pool, 1, "word", 3, 60, "warn", "{}")
+        .await
+        .expect("rule");
+
+    // Empty window.
+    assert_eq!(
+        db::moderation::count_automod_hits(&pool, 1, rule_id, 555, 60)
+            .await
+            .expect("count"),
+        0
+    );
+
+    // Two hits inside the window, one backdated hit outside it.
+    db::moderation::record_automod_hit(&pool, 1, rule_id, 555)
+        .await
+        .expect("hit");
+    db::moderation::record_automod_hit(&pool, 1, rule_id, 555)
+        .await
+        .expect("hit");
+    let stale = db::moderation::record_automod_hit(&pool, 1, rule_id, 555)
+        .await
+        .expect("hit");
+    sqlx::query("UPDATE automod_hit SET hit_at = datetime('now', '-2 hours') WHERE id = ?1")
+        .bind(stale)
+        .execute(&pool)
+        .await
+        .expect("backdate");
+
+    assert_eq!(
+        db::moderation::count_automod_hits(&pool, 1, rule_id, 555, 60)
+            .await
+            .expect("count"),
+        2
+    );
+    // A wider window includes the stale hit.
+    assert_eq!(
+        db::moderation::count_automod_hits(&pool, 1, rule_id, 555, 7200)
+            .await
+            .expect("count"),
+        3
+    );
+    // Other users/rules are unaffected.
+    assert_eq!(
+        db::moderation::count_automod_hits(&pool, 1, rule_id, 999, 60)
+            .await
+            .expect("count"),
+        0
+    );
+
+    // Pruning with a 1-hour window removes only the stale hit.
+    let removed = db::moderation::prune_automod_hits(&pool, 3600)
+        .await
+        .expect("prune");
+    assert_eq!(removed, 1);
+    assert_eq!(
+        db::moderation::count_automod_hits(&pool, 1, rule_id, 555, 60)
+            .await
+            .expect("count"),
+        2
+    );
+
+    // Deleting the rule cascades to its hits (FK ON DELETE CASCADE).
+    db::moderation::delete_automod_rule(&pool, 1, rule_id)
+        .await
+        .expect("delete");
+    let leftover: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM automod_hit")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(leftover.0, 0);
+}
+
+#[tokio::test]
+async fn discord_outbox_lifecycle() {
+    let pool = setup(&[1]).await;
+
+    assert!(db::system::list_pending_outbox(&pool, 10)
+        .await
+        .expect("list")
+        .is_empty());
+
+    let id = db::system::enqueue_discord_message(&pool, 4242, "raid detected")
+        .await
+        .expect("enqueue");
+    let pending = db::system::list_pending_outbox(&pool, 10)
+        .await
+        .expect("list");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, id);
+    assert_eq!(pending[0].channel_id, 4242);
+    assert_eq!(pending[0].content, "raid detected");
+    assert!(pending[0].sent_at.is_none());
+
+    // Sent messages leave the pending list.
+    db::system::mark_outbox_sent(&pool, id).await.expect("sent");
+    assert!(db::system::list_pending_outbox(&pool, 10)
+        .await
+        .expect("list")
+        .is_empty());
+
+    // Prune removes sent rows older than the cutoff.
+    sqlx::query("UPDATE discord_outbox SET sent_at = '2020-01-01T00:00:00Z' WHERE id = ?1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .expect("backdate");
+    let removed = db::system::prune_outbox(&pool, "2026-01-01T00:00:00Z")
+        .await
+        .expect("prune");
+    assert_eq!(removed, 1);
+}

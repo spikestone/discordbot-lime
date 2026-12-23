@@ -140,3 +140,106 @@ pub async fn is_enabled(pool: &SqlitePool, guild_id: i64) -> Result<bool> {
             .await?;
     Ok(row.is_some())
 }
+/// One statistics snapshot row of the `server_stat` table.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ServerStatRow {
+    /// Row id.
+    pub id: i64,
+    /// Guild scope.
+    pub guild_id: i64,
+    /// Total member count at capture time.
+    pub member_count: i64,
+    /// Non-bot member count.
+    pub human_count: i64,
+    /// Channel count.
+    pub channel_count: i64,
+    /// Role count.
+    pub role_count: i64,
+    /// Open tickets.
+    pub ticket_open: i64,
+    /// Moderation cases.
+    pub case_count: i64,
+    /// ISO-8601 capture time.
+    pub captured_at: String,
+}
+
+/// Counts captured by the stats collector (see `core::stats`).
+pub struct StatCounts {
+    /// Total members.
+    pub member_count: i64,
+    /// Members excluding bots.
+    pub human_count: i64,
+    /// Channels.
+    pub channel_count: i64,
+    /// Roles.
+    pub role_count: i64,
+    /// Open tickets.
+    pub ticket_open: i64,
+    /// Moderation cases.
+    pub case_count: i64,
+}
+
+/// Records one statistics snapshot for a guild.
+pub async fn record_stat(pool: &SqlitePool, guild_id: i64, counts: &StatCounts) -> Result<i64> {
+    let res = sqlx::query(
+        "INSERT INTO server_stat (guild_id, member_count, human_count, channel_count,
+                                   role_count, ticket_open, case_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(guild_id)
+    .bind(counts.member_count)
+    .bind(counts.human_count)
+    .bind(counts.channel_count)
+    .bind(counts.role_count)
+    .bind(counts.ticket_open)
+    .bind(counts.case_count)
+    .execute(pool)
+    .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// Returns snapshots of one guild, newest first (dashboard charts).
+pub async fn list_stats(
+    pool: &SqlitePool,
+    guild_id: i64,
+    limit: i64,
+) -> Result<Vec<ServerStatRow>> {
+    let rows = sqlx::query_as::<_, ServerStatRow>(
+        "SELECT * FROM server_stat WHERE guild_id = ?1 ORDER BY id DESC LIMIT ?2",
+    )
+    .bind(guild_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Returns the newest snapshot of one guild, if any.
+pub async fn latest_stat(pool: &SqlitePool, guild_id: i64) -> Result<Option<ServerStatRow>> {
+    let row = sqlx::query_as::<_, ServerStatRow>(
+        "SELECT * FROM server_stat WHERE guild_id = ?1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(guild_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Deletes snapshots older than `before` (ISO-8601), keeping the newest `keep` per guild.
+pub async fn prune_stats(pool: &SqlitePool, before: &str, keep: i64) -> Result<u64> {
+    let res = sqlx::query(
+        "DELETE FROM server_stat
+          WHERE id IN (
+              SELECT id FROM (
+                  SELECT id, ROW_NUMBER() OVER (PARTITION BY guild_id ORDER BY id DESC) AS rn
+                    FROM server_stat
+                   WHERE captured_at < ?1
+              ) WHERE rn > ?2
+          )",
+    )
+    .bind(before)
+    .bind(keep)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}

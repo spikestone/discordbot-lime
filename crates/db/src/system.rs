@@ -316,3 +316,62 @@ pub async fn get_system_info(pool: &SqlitePool, key: &str) -> Result<Option<Stri
         .await?;
     Ok(row.map(|(v,)| v))
 }
+/// One pending/sent outbox row for Discord delivery.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct OutboxRow {
+    /// Row id.
+    pub id: i64,
+    /// Target Discord channel.
+    pub channel_id: i64,
+    /// Message content.
+    pub content: String,
+    /// ISO-8601 enqueue time.
+    pub created_at: String,
+    /// ISO-8601 send time (NULL while pending).
+    pub sent_at: Option<String>,
+}
+
+/// Enqueues a Discord message for delivery by the bot (worker side).
+pub async fn enqueue_discord_message(
+    pool: &SqlitePool,
+    channel_id: i64,
+    content: &str,
+) -> Result<i64> {
+    let res = sqlx::query("INSERT INTO discord_outbox (channel_id, content) VALUES (?1, ?2)")
+        .bind(channel_id)
+        .bind(content)
+        .execute(pool)
+        .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// Lists pending outbox messages (oldest first).
+pub async fn list_pending_outbox(pool: &SqlitePool, limit: i64) -> Result<Vec<OutboxRow>> {
+    let rows = sqlx::query_as::<_, OutboxRow>(
+        "SELECT * FROM discord_outbox WHERE sent_at IS NULL ORDER BY id LIMIT ?1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Marks an outbox message as sent.
+pub async fn mark_outbox_sent(pool: &SqlitePool, id: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE discord_outbox SET sent_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Deletes sent outbox messages older than `before` (ISO-8601).
+pub async fn prune_outbox(pool: &SqlitePool, before: &str) -> Result<u64> {
+    let res = sqlx::query("DELETE FROM discord_outbox WHERE sent_at IS NOT NULL AND sent_at < ?1")
+        .bind(before)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}

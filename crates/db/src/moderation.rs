@@ -349,3 +349,53 @@ pub async fn delete_automod_rule(pool: &SqlitePool, guild_id: i64, id: i64) -> R
         .await?;
     Ok(res.rows_affected() > 0)
 }
+/// Records one automod rule hit for a user (rolling-window tracking).
+///
+/// Persisted so threshold checks survive worker restarts and are not
+/// limited to a single tick cycle. `hit_at` defaults to now.
+pub async fn record_automod_hit(
+    pool: &SqlitePool,
+    guild_id: i64,
+    rule_id: i64,
+    user_id: i64,
+) -> Result<i64> {
+    let res =
+        sqlx::query("INSERT INTO automod_hit (guild_id, rule_id, user_id) VALUES (?1, ?2, ?3)")
+            .bind(guild_id)
+            .bind(rule_id)
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// Counts a user's hits for one rule within the last `window_s` seconds.
+pub async fn count_automod_hits(
+    pool: &SqlitePool,
+    guild_id: i64,
+    rule_id: i64,
+    user_id: i64,
+    window_s: i64,
+) -> Result<i64> {
+    let row: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM automod_hit
+          WHERE guild_id = ?1 AND rule_id = ?2 AND user_id = ?3
+            AND hit_at >= datetime('now', ?4)",
+    )
+    .bind(guild_id)
+    .bind(rule_id)
+    .bind(user_id)
+    .bind(format!("-{window_s} seconds"))
+    .fetch_one(pool)
+    .await?;
+    Ok(row.0)
+}
+
+/// Deletes automod hits older than `window_s` seconds. Returns rows removed.
+pub async fn prune_automod_hits(pool: &SqlitePool, window_s: i64) -> Result<u64> {
+    let res = sqlx::query("DELETE FROM automod_hit WHERE hit_at < datetime('now', ?1)")
+        .bind(format!("-{window_s} seconds"))
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}
