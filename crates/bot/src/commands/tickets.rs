@@ -17,6 +17,10 @@ fn guild_id(ctx: &Context<'_>) -> Result<i64, Error> {
 
 /// Custom-id prefixes shared with the event handler.
 pub const OPEN_PREFIX: &str = "ticket_open:";
+/// Custom-id prefix for the per-ticket claim button.
+pub const CLAIM_PREFIX: &str = "ticket_claim:";
+/// Custom-id prefix for the per-ticket close button.
+pub const CLOSE_PREFIX: &str = "ticket_close:";
 
 /// Sets up a ticket panel in the current channel.
 #[poise::command(

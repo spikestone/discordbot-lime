@@ -11,8 +11,9 @@
 //!   votes (number emojis).
 //! - Auto-mod driven by `moderation_config`: rolling-window anti-spam with
 //!   configurable action, link-whitelist enforcement and lockdown gating.
-//! - Ticket panel buttons (`ticket_open:<category_id>`), because poise 0.7
-//!   has no interactive-component commands.
+//! - Ticket panel buttons (`ticket_open:<category_id>`) and the per-ticket
+//!   claim/close buttons (`ticket_claim:<id>` / `ticket_close:<id>`), because
+//!   poise 0.7 has no interactive-component commands.
 //! - Temporary voice channels ([`serenity::FullEvent::VoiceStateUpdate`]):
 //!   joining the configured trigger channel spawns a channel named after the
 //!   member, and a temp channel that empties out is deleted again.
@@ -32,7 +33,7 @@ use shared::error::AppError;
 use sqlx::SqlitePool;
 
 use crate::commands::community::{emoji_for, GIVEAWAY_EMOJI};
-use crate::commands::tickets::OPEN_PREFIX;
+use crate::commands::tickets::{CLAIM_PREFIX, CLOSE_PREFIX, OPEN_PREFIX};
 use crate::{Data, Error};
 
 /// Recent message timestamps per user for the anti-spam check.
@@ -537,20 +538,44 @@ async fn on_reaction(
     Ok(())
 }
 
-/// Opens a ticket channel from a `ticket_open:<category_id>` panel button.
+/// Handles ticket component interactions: panel buttons
+/// (`ticket_open:<category_id>`) open a new ticket channel, while
+/// `ticket_claim:<id>` / `ticket_close:<id>` act on an existing ticket from
+/// inside its channel.
 async fn on_component(
     pool: &SqlitePool,
     http: &serenity::Http,
     interaction: &serenity::ComponentInteraction,
 ) -> Result<(), Error> {
-    let Some(category_id) = interaction
-        .data
-        .custom_id
+    let custom_id = &interaction.data.custom_id;
+    if let Some(category_id) = custom_id
         .strip_prefix(OPEN_PREFIX)
         .and_then(|id| id.parse::<i64>().ok())
-    else {
-        return Ok(());
-    };
+    {
+        return open_ticket(pool, http, interaction, category_id).await;
+    }
+    if let Some(id) = custom_id
+        .strip_prefix(CLAIM_PREFIX)
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        return ticket_action(pool, http, interaction, "claim", id).await;
+    }
+    if let Some(id) = custom_id
+        .strip_prefix(CLOSE_PREFIX)
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        return ticket_action(pool, http, interaction, "close", id).await;
+    }
+    Ok(())
+}
+
+/// Opens a ticket channel from a `ticket_open:<category_id>` panel button.
+async fn open_ticket(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    interaction: &serenity::ComponentInteraction,
+    category_id: i64,
+) -> Result<(), Error> {
     let Some(guild) = interaction.guild_id else {
         return Ok(());
     };
@@ -613,7 +638,7 @@ async fn on_component(
         .await
         .map_err(|e| AppError::subsystem("bot-ticket-open", e))?;
 
-    let (_ticket_id, number) = db::tickets::create_ticket(
+    let (ticket_id, number) = db::tickets::create_ticket(
         pool,
         gid,
         category_id,
@@ -632,13 +657,23 @@ async fn on_component(
         )
         .await;
 
+    let claim = serenity::CreateButton::new(format!("{CLAIM_PREFIX}{ticket_id}"))
+        .label("Übernehmen")
+        .style(serenity::ButtonStyle::Success)
+        .emoji(serenity::ReactionType::Unicode("🙋".into()));
+    let close = serenity::CreateButton::new(format!("{CLOSE_PREFIX}{ticket_id}"))
+        .label("Schließen")
+        .style(serenity::ButtonStyle::Danger)
+        .emoji(serenity::ReactionType::Unicode("🔒".into()));
     let _ = serenity::ChannelId::new(channel.id.get())
-        .say(
+        .send_message(
             http,
-            format!(
-                "Willkommen <@{}>! Ein Support-Team-Mitglied meldet sich so schnell wie möglich. Beschreibe dein Anliegen bitte so detailliert wie möglich.",
-                interaction.user.id
-            ),
+            serenity::CreateMessage::new()
+                .content(format!(
+                    "Willkommen <@{}>! Ein Support-Team-Mitglied meldet sich so schnell wie möglich. Beschreibe dein Anliegen bitte so detailliert wie möglich.",
+                    interaction.user.id
+                ))
+                .components(vec![serenity::CreateActionRow::Buttons(vec![claim, close])]),
         )
         .await;
 
@@ -648,6 +683,110 @@ async fn on_component(
         &format!("Dein Ticket wurde erstellt: <#{}>.", channel.id.get()),
     )
     .await
+}
+
+/// Handles `ticket_claim:<id>` and `ticket_close:<id>` button presses.
+async fn ticket_action(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    interaction: &serenity::ComponentInteraction,
+    action: &str,
+    ticket_id: i64,
+) -> Result<(), Error> {
+    let Some(ticket) = db::tickets::get_ticket(pool, ticket_id).await? else {
+        return respond(
+            http,
+            interaction,
+            "Dieses Ticket ist nicht (mehr) vorhanden.",
+        )
+        .await;
+    };
+    let chan_u64 = interaction.channel_id.get();
+    let chan = i64::try_from(chan_u64).unwrap_or(0);
+    if ticket.channel_id != chan {
+        return respond(
+            http,
+            interaction,
+            "Dieser Button gehört zu einem anderen Ticket.",
+        )
+        .await;
+    }
+    let uid = i64::try_from(interaction.user.id.get()).unwrap_or(0);
+    if !ticket_may_act(pool, interaction, &ticket, uid).await? {
+        return respond(
+            http,
+            interaction,
+            "Nur der Ersteller oder berechtigte Team-Mitglieder dürfen das.",
+        )
+        .await;
+    }
+    if ticket.status == "closed" {
+        return respond(http, interaction, "Dieses Ticket ist bereits geschlossen.").await;
+    }
+
+    if action == "claim" {
+        if ticket.status == "claimed" && ticket.assigned_to.is_some_and(|a| a != uid) {
+            return respond(
+                http,
+                interaction,
+                &format!(
+                    "Wird bereits von <@{}> betreut.",
+                    ticket.assigned_to.unwrap_or(0)
+                ),
+            )
+            .await;
+        }
+        db::tickets::set_status(pool, ticket.id, "claimed", Some(uid), None).await?;
+        let msg =
+            serenity::CreateMessage::new().content(format!("🙋 Ticket von <@{uid}> übernommen."));
+        let _ = serenity::ChannelId::new(chan_u64)
+            .send_message(http, msg)
+            .await;
+        return respond(http, interaction, "Du hast das Ticket übernommen.").await;
+    }
+
+    // Close: mark closed, announce, then remove the channel (transcript in a
+    // later step).
+    db::tickets::set_status(pool, ticket.id, "closed", None, Some(uid)).await?;
+    let msg = serenity::CreateMessage::new().content("🔒 Ticket wird geschlossen…");
+    let _ = serenity::ChannelId::new(chan_u64)
+        .send_message(http, msg)
+        .await;
+    let _ = serenity::ChannelId::new(chan_u64).delete(http).await;
+    respond(http, interaction, "Ticket wurde geschlossen.").await
+}
+
+/// True when the user may claim/close the ticket: creator, guild admin, or a
+/// member of the ticket category's support team.
+async fn ticket_may_act(
+    pool: &SqlitePool,
+    interaction: &serenity::ComponentInteraction,
+    ticket: &db::tickets::Ticket,
+    uid: i64,
+) -> Result<bool, Error> {
+    if uid == ticket.creator_id {
+        return Ok(true);
+    }
+    let is_admin = interaction
+        .member
+        .as_ref()
+        .and_then(|m| m.permissions)
+        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
+    if is_admin {
+        return Ok(true);
+    }
+    let categories = db::tickets::list_categories(pool, ticket.guild_id).await?;
+    let team_id = categories
+        .iter()
+        .find(|c| c.id == ticket.category_id)
+        .and_then(|c| c.team_id);
+    if let Some(team_id) = team_id {
+        let members = db::tickets::list_team_members(pool, team_id).await?;
+        if members.contains(&uid) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Sends an ephemeral acknowledgement for a component interaction.

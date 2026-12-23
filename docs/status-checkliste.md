@@ -43,23 +43,23 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [ ] Statische Dashboard-Auslieferung (`tower-http` fs) + Frontend — auf eigenen Zug verschoben (REST-API ist fertig)
 - [x] Phasen-Dokus: `docs/phases/phase-03-discord-bot.md` erstellt (Setup-Guide folgt in der Ops-Phase)
 - [~] Privileged Intents: Code-seitig fertig (`PRIVILEGED_INTENTS`-Flag in `shared::config`); wartet auf Developer-Portal-Freischaltung
+- [x] Server-Freischaltung (B1): `GuildCreate` legt nur noch `enabled=0` an + DM an den ersten Bot-Owner; neuer Owner-Command `/approve` (#27); `bot::Data` enthält jetzt `Config`
+- [x] Ticket-Claim-/Close-Buttons (B2): `ticket_claim:<id>` / `ticket_close:<id>` mit Berechtigungs-Check (Ersteller / Kategoriename-Team / Guild-Admin) in `events.rs`
 
 ---
 
 ## 1. Multi-Guild & Architektur
 
 - [~] **Multi-Guild-Unterstützung mit strikter Datentrennung**
-  - Vorhanden: guild-scoped Schema (`guild_id` + FK auf `server` in allen Fachtabellen, Indizes pro Guild)
-  - Fehlt: Repository-Logik in `db`/`core`; erzwingende Guild-ID-Prüfung bei jedem Query (kein Cross-Guild-Zugriff)
-- [ ] **Manuelle Server-Freischaltung durch Bot-Besitzer**
-  - Vorhanden: `server.enabled` / `server.enabled_at`-Spalten
-  - Fehlt: Invite-Event abfangen (Server nur als `enabled=0` anlegen), Freischalt-Flow im Dashboard + Owner-Command
+  - Vorhanden: guild-scoped Schema (`guild_id` + FK auf `server` in allen Fachtabellen) + komplette Repository-Logik in `db` (alle Queries guild-scoped)
+  - Fehlt: Integrations-Tests für Guild-Isolation/Cross-Guild-Zugriff (Phase C)
+- [x] **Manuelle Server-Freischaltung durch Bot-Besitzer** — `GuildCreate` legt nur noch `enabled=0` (pending) an + DM an den ersten Bot-Owner; `/approve` (nur Bot-Owner) + API `/servers/approve` ✓; Dashboard-Flow kommt mit dem Frontend (verschoben)
 - [~] **Serverweite Konfigurationen**
-  - Vorhanden: Tabellen `module`, `moderation_config`, `ticket_*`, `xp_config`, `voice_channel_config`, `server.language`, `server.mod_log_channel_id`
-  - Fehlt: kompletter CRUD-Code + Verdrahtung in Commands/Dashboard
+  - Vorhanden: Tabellen (`module`, `moderation_config`, `ticket_*`, `xp_config`, `voice_channel_config`, …) + `/config show|language|modlog|enabled|xp|welcome` (Bot-CRUD ✓)
+  - Fehlt: Dashboard-CRUD (Frontend verschoben)
 - [~] **Interaktionen (Slash-Commands, Buttons, Select-Menüs, Modals)**
-  - Vorhanden: 26 Commands (`crates/bot/src/lib.rs`, description_localized de/en-US), Ticket-Button-Handler + Temp-Voice-Handler in `events.rs`
-  - Fehlt: Select-Menü-/Modal-Handler, weitere Component-Buttons (Claim/Close)
+  - Vorhanden: 27 Commands (`crates/bot/src/lib.rs`, description_localized de/en-US), Ticket-Buttons (Open/Claim/Close) + Temp-Voice-Handler in `events.rs`
+  - Fehlt: Select-Menü-/Modal-Handler (verschoben zum Dashboard-Zug)
 - [x] **Modularer Monolith**
   - Workspace-Crates mit klaren Grenzen: `shared` (Config/Errors) → `db` (Pool/Migrationen) → `core` (Domain) → `workers` (Jobs) → `bot` (Discord) → `api` (HTTP) → `server` (Koordinator). Keine Microservices.
 - [x] **Linux/systemd-Betrieb**
@@ -92,25 +92,26 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [~] **Reaction Roles (Buttons/Select)** — Reaction-Handler (Add/Remove) in `events.rs` ✓; Setup-Command fehlt
 - [x] **XP- & Level-System inkl. Ranglisten** — `/rank`, `/leaderboard`, `/config xp` + XP-Handler in `events.rs` (Cooldown, min/max, Level-Up-Ankündigung) ✓
 - [x] **Belohnungsrollen bei Level-Up** — Vergabe-Logik in `award_xp` (`events.rs`) ✓ (`role_reward`)
-- [~] **Umfragen & Abstimmungen** — `/poll` + Vote-Handler (Number-Emojis) in `events.rs` ✓; Ende-Auswertung (Worker) fehlt
-- [~] **Giveaways** — `/giveaway` + Entry-Handler (🎉) in `events.rs` ✓; Draw-Worker fehlt
+- [x] **Umfragen & Abstimmungen** — `/poll` + Vote-Handler (Number-Emojis) in `events.rs` ✓; Ende-Auswertung via `close_polls_loop` (Worker, 60-s-Takt) ✓
+- [x] **Giveaways** — `/giveaway` + Entry-Handler (🎉) in `events.rs` ✓; `close_giveaways_loop` + `draw_winners` (Worker, 60-s-Takt) ✓
 - [ ] **Server-Statistiken** — Fehlt: weder Schema noch Code; neue Aggregation in `core` + `workers` nötig
 - [x] **Temporäre Sprachkanäle** — `/voice`-Command (`set`/`show`/`off`) + `FullEvent::VoiceStateUpdate`-Handler in `events.rs` ✓ (Kanal beim Betreten des Trigger-Kanals erstellen, automatisch löschen wenn leer; läuft ohne Privileged-Intents)
 
 ## 4. Enterprise-Ticketsystem
 
-> DB-Schema + Repository stehen (`db::tickets` ✓). `/ticket setup|close|add|remove`
-> kompilieren (`crates/bot/src/commands/tickets.rs`); der Button-Handler
-> (`ticket_open:<category_id>`) ist zentral in `crates/bot/src/events.rs` verdrahtet.
+> DB-Schema + Repository stehen (`db::tickets` ✓). Top-Level-Commands
+> `/setup`, `/close`, `/add`, `/remove` (`crates/bot/src/commands/tickets.rs`);
+> die Button-Handler (`ticket_open:`, `ticket_claim:`, `ticket_close:`) sind
+> zentral in `crates/bot/src/events.rs` verdrahtet.
 
-- [x] **Mehrere Ticketkategorien** — `/ticket setup` + Button-Handler (`ticket_open:<category_id>` in `events.rs`: Kanal-Erstellung mit Permissions, `create_ticket`, ephemere Antwort) ✓
-- [ ] **Team-Zuweisung mit Berechtigungen** — Fehlt: Berechtigungs-Check bei Claim/Zugriff
-- [ ] **Claim-System** — Fehlt: Button-Handler (`assigned_to`, `claimed_at` ✓)
+- [x] **Mehrere Ticketkategorien** — `/setup` + Button-Handler (`ticket_open:<category_id>` in `events.rs`: Kanal-Erstellung mit Permissions, `create_ticket`, ephemere Antwort) ✓
+- [~] **Team-Zuweisung mit Berechtigungen** — Berechtigungs-Check bei Claim/Close ✓ (Ersteller, Guild-Admin oder Kategorie-Team via `ticket_may_act`); Team-Zuweisungs-Commands fehlen (`create_team`/`add_team_member` ✓ in DB)
+- [x] **Claim-System** — 🙋-Button pro Ticket: setzt `claimed` + `assigned_to` + `claimed_at` (via `set_status`), Doppel-Claim-Schutz, Kanal-Ankündigung ✓
 - [ ] **Prioritäten** — Fehlt: Command/UI (`priority` ✓)
-- [ ] **Interne Team-Notizen** — Fehlt: Commands + Sichtbarkeitsfilter (`ticket_note` ✓)
+- [~] **Interne Team-Notizen** — DB-Funktionen (`add_note`/`list_notes`) ✓; Commands + Sichtbarkeitsfilter fehlen
 - [ ] **Ticket-Transkripte** — Nachrichten werden in `ticket_message` mitgeloggt (`events.rs` ✓); HTML/Markdown-Generator beim Schließen fehlt
 - [ ] **Bewertungen & Ticket-Statistiken** — Fehlt: Bewertungs-Modal + Aggregation (`rating` ✓)
-- [ ] **Automatisches Schließen** — Fehlt: Worker-Job in `workers` (`auto_close_hours` ✓)
+- [x] **Automatisches Schließen** — `auto_close_tickets_loop` (Worker, 5-Minuten-Takt) + `list_auto_close_candidates` ✓
 - [ ] **Eskalationssystem** — Fehlt: weder Schema noch Code; Migration nötig (z. B. `ticket_escalation`)
 ## 5. Web-Dashboard & Mehrsprachigkeit
 
@@ -158,17 +159,19 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 
 | Abschnitt | [x] | [~] | [ ] |
 |---|---|---|---|
-| 1. Multi-Guild & Architektur | 2 | 3 | 1 |
+| 1. Multi-Guild & Architektur | 3 | 3 | 0 |
 | 2. Moderation & Sicherheit | 3 | 5 | 0 |
-| 3. Community & Voice | 4 | 3 | 1 |
-| 4. Ticketsystem | 1 | 0 | 8 |
+| 3. Community & Voice | 6 | 1 | 1 |
+| 4. Ticketsystem | 3 | 2 | 4 |
 | 5. Dashboard & i18n | 0 | 0 | 7 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
 | 7. DB, Monitoring & Ops | 3 | 6 | 1 |
-| **Gesamt** | **15** | **21** | **20** |
+| **Gesamt** | **20** | **21** | **15** |
 
-> Neujustierung 23.12.: Abschnitt 6/7 waren massiv unterbewertet (API, OAuth2,
-> Backup, Monitoring waren fertig, aber als offen geführt).
+> Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
+> unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen
+> geführt); auch Giveaway-/Poll-/Auto-Close-Worker und die B1/B2-Features
+> fehlten in den bisherigen Zählungen.
 
 ## Geplanter Weg (aktuell, decision 23.12.)
 
