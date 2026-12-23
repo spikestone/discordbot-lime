@@ -110,7 +110,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [x] **Claim-System** — 🙋-Button pro Ticket: setzt `claimed` + `assigned_to` + `claimed_at` (via `set_status`), Doppel-Claim-Schutz, Kanal-Ankündigung ✓
 - [x] **Prioritäten** — `/ticket priority <low|medium|high|urgent>` (Berechtigungs-Check via `ticket_may_act`) ✓
 - [x] **Interne Team-Notizen** — `/ticket note [text]` (speichern bzw. auflisten) mit Sichtbarkeitsfilter: nur Team/Admin, Ersteller ausgeschlossen ✓; `list_notes`-Signatur-Fix (4-Tuple → 3-Tuple) in `db` + `api`
-- [ ] **Ticket-Transkripte** — Nachrichten werden in `ticket_message` mitgeloggt (`events.rs` ✓); HTML/Markdown-Generator beim Schließen fehlt
+- [x] **Ticket-Transkripte** — Nachrichten werden in `ticket_message` mitgeloggt ✓; Markdown-Generator (`crates/bot/src/transcript.rs`, 2 Unit-Tests ✓) wird bei Button- und `/close` generiert, in `ticket_transcript` gespeichert und an den Mod-Log-Kanal gesendet; DB: `list_messages` neu ✓
 - [ ] **Bewertungen & Ticket-Statistiken** — Fehlt: Bewertungs-Modal + Aggregation (`rating` ✓)
 - [x] **Automatisches Schließen** — `auto_close_tickets_loop` (Worker, 5-Minuten-Takt) + `list_auto_close_candidates` ✓
 - [ ] **Eskalationssystem** — Fehlt: weder Schema noch Code; Migration nötig (z. B. `ticket_escalation`)
@@ -163,11 +163,11 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 | 1. Multi-Guild & Architektur | 3 | 3 | 0 |
 | 2. Moderation & Sicherheit | 4 | 4 | 0 |
 | 3. Community & Voice | 6 | 1 | 1 |
-| 4. Ticketsystem | 6 | 0 | 3 |
+| 4. Ticketsystem | 7 | 0 | 2 |
 | 5. Dashboard & i18n | 0 | 0 | 7 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
 | 7. DB, Monitoring & Ops | 3 | 6 | 1 |
-| **Gesamt** | **24** | **18** | **14** |
+| **Gesamt** | **25** | **18** | **13** |
 
 > Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
 > unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen

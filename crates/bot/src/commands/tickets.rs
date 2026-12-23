@@ -90,6 +90,13 @@ pub async fn close(ctx: Context<'_>) -> Result<(), Error> {
         Some(i64::try_from(ctx.author().id.get()).unwrap_or(0)),
     )
     .await?;
+    crate::transcript::generate_and_post(
+        &ctx.data().pool,
+        ctx.http(),
+        &ticket,
+        Some(i64::try_from(ctx.author().id.get()).unwrap_or(0)),
+    )
+    .await?;
     ctx.say("Ticket wird geschlossen…")
         .await
         .map_err(|e| AppError::subsystem("bot-ticket-close", e))?;

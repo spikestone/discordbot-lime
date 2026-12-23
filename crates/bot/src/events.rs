@@ -880,9 +880,10 @@ async fn ticket_action(
         return respond(http, interaction, "Du hast das Ticket übernommen.").await;
     }
 
-    // Close: mark closed, announce, then remove the channel (transcript in a
-    // later step).
+    // Close: mark closed, generate the transcript, announce, then remove the
+    // channel.
     db::tickets::set_status(pool, ticket.id, "closed", None, Some(uid)).await?;
+    crate::transcript::generate_and_post(pool, http, &ticket, Some(uid)).await?;
     let msg = serenity::CreateMessage::new().content("🔒 Ticket wird geschlossen…");
     let _ = serenity::ChannelId::new(chan_u64)
         .send_message(http, msg)

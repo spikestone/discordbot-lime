@@ -362,6 +362,21 @@ pub async fn add_message(
     Ok(())
 }
 
+/// Lists captured messages of a ticket in chronological order as
+/// `(author_id, content, timestamp)` tuples.
+pub async fn list_messages(
+    pool: &SqlitePool,
+    ticket_id: i64,
+) -> Result<Vec<(i64, String, String)>> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT author_id, content, timestamp FROM ticket_message WHERE ticket_id = ?1 ORDER BY id",
+    )
+    .bind(ticket_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 /// Stores a generated transcript.
 pub async fn add_transcript(
     pool: &SqlitePool,

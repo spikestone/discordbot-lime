@@ -5,6 +5,7 @@
 
 mod commands;
 pub(crate) mod events;
+pub(crate) mod transcript;
 
 use std::sync::Arc;
 
