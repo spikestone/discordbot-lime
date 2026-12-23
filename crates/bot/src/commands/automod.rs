@@ -137,3 +137,173 @@ pub async fn automod(
         .map_err(|e| AppError::subsystem("bot-automod-update", e))?;
     Ok(())
 }
+
+/// Subcommand group: manage the rule-based auto-mod filters (`automod_rule`).
+#[poise::command(
+    slash_command,
+    prefix_command,
+    subcommands("rule_add", "rule_remove", "rule_list"),
+    rename = "rule",
+    guild_only,
+    required_permissions = "ADMINISTRATOR",
+    description_localized("de", "Regelbasierte Auto-Moderations-Filter verwalten"),
+    description_localized("en-US", "Manage rule-based auto-moderation filters")
+)]
+pub async fn rule(ctx: Context<'_>) -> Result<(), Error> {
+    let _ = ctx;
+    Ok(())
+}
+
+/// Adds a word or invite filter rule.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "add",
+    description_localized("de", "Filter-Regel hinzufügen (Wort oder Invite)"),
+    description_localized("en-US", "Add a filter rule (word or invite)")
+)]
+pub async fn rule_add(
+    ctx: Context<'_>,
+    #[description = "word | invite"] kind: String,
+    #[description = "Filterbegriffe kommagetrennt (bei kind=invite ignoriert) / filter terms, comma-separated (ignored for kind=invite)"]
+    words: Option<String>,
+    #[description = "Auslöser pro Zeitfenster / hits per window"] threshold: Option<i64>,
+    #[description = "Zeitfenster in Sekunden / window in seconds"] window_s: Option<i64>,
+    #[description = "Aktion: warn | timeout | kick | ban | none"] action: Option<String>,
+) -> Result<(), Error> {
+    let gid = guild_id(&ctx)?;
+    let kind = kind.to_ascii_lowercase();
+    if !["word", "invite"].contains(&kind.as_str()) {
+        return Err(AppError::Config("kind must be 'word' or 'invite'".into()));
+    }
+    let words: Vec<String> = words
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(|w| w.trim().to_lowercase())
+                .filter(|w| !w.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if kind == "word" && words.is_empty() {
+        return Err(AppError::Config(
+            "provide at least one word (comma-separated)".into(),
+        ));
+    }
+    let threshold = threshold.unwrap_or(1).clamp(1, 100);
+    let window_s = window_s.unwrap_or(60).clamp(1, 86_400);
+    let action = action.unwrap_or_else(|| "warn".to_string());
+    if !ACTIONS.contains(&action.to_ascii_lowercase().as_str()) {
+        return Err(AppError::Config(format!(
+            "unknown action '{action}' (use {})",
+            ACTIONS.join(", ")
+        )));
+    }
+    let config_json = serde_json::to_string(&serde_json::json!({ "words": words }))
+        .unwrap_or_else(|_| "{}".to_string());
+    let id = db::moderation::create_automod_rule(
+        &ctx.data().pool,
+        gid,
+        &kind,
+        threshold,
+        window_s,
+        &action.to_ascii_lowercase(),
+        &config_json,
+    )
+    .await?;
+    let label = if kind == "invite" {
+        "Discord-Invites".to_string()
+    } else {
+        words.join(", ")
+    };
+    ctx.say(format!(
+        "Regel #{id} angelegt ({kind}: `{label}` → {action} ab {threshold}×/{window_s}s)."
+    ))
+    .await
+    .map_err(|e| AppError::subsystem("bot-automod-rule-add", e))?;
+    Ok(())
+}
+
+/// Removes a rule by its id.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "remove",
+    description_localized("de", "Filter-Regel entfernen"),
+    description_localized("en-US", "Remove a filter rule")
+)]
+pub async fn rule_remove(
+    ctx: Context<'_>,
+    #[description = "Regel-ID / rule id"] id: i64,
+) -> Result<(), Error> {
+    let gid = guild_id(&ctx)?;
+    let removed = db::moderation::delete_automod_rule(&ctx.data().pool, gid, id).await?;
+    let text = if removed {
+        format!("Regel #{id} entfernt.")
+    } else {
+        format!("Keine Regel mit der ID #{id}.")
+    };
+    ctx.say(text)
+        .await
+        .map_err(|e| AppError::subsystem("bot-automod-rule-remove", e))?;
+    Ok(())
+}
+
+/// Lists all rules of this guild.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    rename = "list",
+    description_localized("de", "Alle Filter-Regeln anzeigen"),
+    description_localized("en-US", "List all filter rules")
+)]
+pub async fn rule_list(ctx: Context<'_>) -> Result<(), Error> {
+    let gid = guild_id(&ctx)?;
+    let rules = db::moderation::list_automod_rules(&ctx.data().pool, gid).await?;
+    if rules.is_empty() {
+        ctx.say("Keine Filter-Regeln konfiguriert.")
+            .await
+            .map_err(|e| AppError::subsystem("bot-automod-rule-list", e))?;
+        return Ok(());
+    }
+    let mut lines = vec!["**Auto-Moderations-Regeln**".to_string()];
+    for rule in &rules {
+        let words: Vec<String> = serde_json::from_str::<serde_json::Value>(&rule.config)
+            .ok()
+            .and_then(|v| {
+                v.get("words")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+            })
+            .unwrap_or_default();
+        let label = if rule.rule_type == "invite" {
+            "Discord-Invites".to_string()
+        } else if words.is_empty() {
+            "—".to_string()
+        } else {
+            words.join(", ")
+        };
+        lines.push(format!(
+            "#{} · {type_l} `{label}` · {action} ab {thr}×/{win}s · {state}",
+            rule.id,
+            type_l = rule.rule_type,
+            action = rule.action,
+            thr = rule.threshold,
+            win = rule.window_s,
+            state = if rule.enabled == 1 {
+                "aktiv"
+            } else {
+                "inaktiv"
+            },
+        ));
+    }
+    ctx.say(lines.join("\\n"))
+        .await
+        .map_err(|e| AppError::subsystem("bot-automod-rule-list", e))?;
+    Ok(())
+}

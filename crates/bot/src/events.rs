@@ -234,6 +234,131 @@ fn account_age_days(user_id: u64) -> i64 {
 }
 
 /// Enforces the lockdown, runs the auto-mod checks and awards XP.
+/// Applies the configured action to a rule/filter violation: deletes the
+/// message, records a `security_event` and executes warn/timeout/kick/ban.
+/// The bot's own user id is used as the acting moderator so the audit trail
+/// stays complete.
+async fn apply_automod_action(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    guild: serenity::GuildId,
+    message: &serenity::Message,
+    action: &str,
+    rule_type: &str,
+) -> Result<(), Error> {
+    let _ = message.delete(http).await;
+    let gid = i64::try_from(guild.get()).unwrap_or(0);
+    let uid = i64::try_from(message.author.id.get()).unwrap_or(0);
+    let bot_id = http
+        .get_current_user()
+        .await
+        .map(|u| i64::try_from(u.id.get()).unwrap_or(0))
+        .unwrap_or(0);
+    let reason = format!("automod:{rule_type}");
+    let case_id =
+        db::moderation::create_case(pool, gid, "note", uid, bot_id, Some(&reason), None).await?;
+    match action {
+        "warn" => {
+            db::moderation::add_warn(pool, gid, case_id, uid, bot_id, Some(&reason)).await?;
+        }
+        "timeout" => {
+            let until = Utc::now() + chrono::Duration::seconds(SPAM_TIMEOUT_SECS);
+            if let Ok(timestamp) = serenity::Timestamp::from_millis(until.timestamp_millis()) {
+                let _ = http
+                    .edit_member(
+                        guild,
+                        message.author.id,
+                        &serenity::EditMember::new()
+                            .disable_communication_until_datetime(timestamp),
+                        Some(&reason),
+                    )
+                    .await;
+            }
+        }
+        "kick" => {
+            let _ = http
+                .kick_member(guild, message.author.id, Some(&reason))
+                .await;
+        }
+        "ban" => {
+            let _ = guild
+                .ban_with_reason(http, message.author.id, 0_u8, &reason)
+                .await;
+        }
+        _ => {}
+    }
+    db::security::record_event(
+        pool,
+        gid,
+        &format!("automod_{rule_type}"),
+        Some(uid),
+        Some(action),
+        serde_json::json!({ "rule": rule_type, "case_id": case_id }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Evaluates the rule-based filters (word list, invite links) against a new
+/// message. Returns true when a violation was handled (caller should stop).
+async fn check_automod_rules(
+    pool: &SqlitePool,
+    http: &serenity::Http,
+    guild: serenity::GuildId,
+    message: &serenity::Message,
+) -> Result<bool, Error> {
+    let gid = i64::try_from(guild.get()).unwrap_or(0);
+    let rules = db::moderation::list_automod_rules(pool, gid).await?;
+    let content = message.content.to_lowercase();
+    for rule in rules.iter().filter(|r| r.enabled == 1) {
+        let config: serde_json::Value =
+            serde_json::from_str(&rule.config).unwrap_or_else(|_| serde_json::json!({}));
+        let hits: i64 = if rule.rule_type == "invite" {
+            if content.contains("discord.gg/") || content.contains("discord.com/invite/") {
+                1
+            } else {
+                0
+            }
+        } else {
+            let words: Vec<String> = config
+                .get("words")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_lowercase)
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Word-boundary-ish matching: the term must not be surrounded by
+            // further word characters, so "art" does not match "party".
+            words
+                .iter()
+                .filter(|w| {
+                    !w.is_empty()
+                        && content.match_indices(w.as_str()).any(|(idx, _)| {
+                            let before_ok = content[..idx]
+                                .chars()
+                                .next_back()
+                                .is_none_or(|c| !c.is_alphanumeric());
+                            let after_ok = content[idx + w.len()..]
+                                .chars()
+                                .next()
+                                .is_none_or(|c| !c.is_alphanumeric());
+                            before_ok && after_ok
+                        })
+                })
+                .count() as i64
+        };
+        if hits >= rule.threshold.max(1) {
+            apply_automod_action(pool, http, guild, message, &rule.action, &rule.rule_type).await?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Enforces the lockdown, runs the auto-mod checks and awards XP.
 async fn on_message(
     pool: &SqlitePool,
     http: &serenity::Http,
@@ -272,6 +397,11 @@ async fn on_message(
     }
 
     let mod_config = db::moderation::get_config(pool, gid).await?;
+
+    // Auto-mod: rule-based filters (word/invite) — needs MESSAGE_CONTENT.
+    if !message.content.is_empty() && check_automod_rules(pool, http, guild, message).await? {
+        return Ok(());
+    }
 
     // Auto-mod: enforce the link whitelist (needs MESSAGE_CONTENT).
     if !message.content.is_empty() {

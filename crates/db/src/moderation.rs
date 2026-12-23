@@ -282,3 +282,70 @@ pub async fn list_log(pool: &SqlitePool, guild_id: i64, limit: i64) -> Result<Ve
     .await?;
     Ok(rows)
 }
+
+/// A rule-based auto-mod filter (`automod_rule` row).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AutomodRule {
+    /// Rule id.
+    pub id: i64,
+    /// Guild scope.
+    pub guild_id: i64,
+    /// `word` | `invite`.
+    pub rule_type: String,
+    /// Hits within the window that trigger the action.
+    pub threshold: i64,
+    /// Time window in seconds.
+    pub window_s: i64,
+    /// `warn` | `timeout` | `kick` | `ban` | `none`.
+    pub action: String,
+    /// Rule-specific JSON, e.g. `{"words": ["foo", "bar"]}`.
+    pub config: String,
+    /// 1 = active, 0 = disabled.
+    pub enabled: i64,
+}
+
+/// Creates an auto-mod rule and returns its id.
+pub async fn create_automod_rule(
+    pool: &SqlitePool,
+    guild_id: i64,
+    rule_type: &str,
+    threshold: i64,
+    window_s: i64,
+    action: &str,
+    config_json: &str,
+) -> Result<i64> {
+    let res = sqlx::query(
+        "INSERT INTO automod_rule (guild_id, rule_type, threshold, window_s, action, config)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(guild_id)
+    .bind(rule_type)
+    .bind(threshold)
+    .bind(window_s)
+    .bind(action)
+    .bind(config_json)
+    .execute(pool)
+    .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// Lists all auto-mod rules of a guild.
+pub async fn list_automod_rules(pool: &SqlitePool, guild_id: i64) -> Result<Vec<AutomodRule>> {
+    let rows = sqlx::query_as::<_, AutomodRule>(
+        "SELECT * FROM automod_rule WHERE guild_id = ?1 ORDER BY id",
+    )
+    .bind(guild_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Deletes an auto-mod rule. Returns true when a row was removed.
+pub async fn delete_automod_rule(pool: &SqlitePool, guild_id: i64, id: i64) -> Result<bool> {
+    let res = sqlx::query("DELETE FROM automod_rule WHERE guild_id = ?1 AND id = ?2")
+        .bind(guild_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}

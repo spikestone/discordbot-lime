@@ -76,7 +76,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [x] **Basis-Moderation: Ban, Kick, Timeout** — `/warn`, `/warnings`, `/kick`, `/ban`, `/timeout` kompilieren und sind registriert (Serenity-0.12-APIs: `GuildId::ban`, `kick_member`, `edit_member` mit Timeout)
 - [x] **Warnsystem inkl. Historie** — Commands + `db::moderation::{create_case,add_warn,list_warns}` + `/warnings`-Historie ✓ kompiliert
 - [~] **Mod-Logs (Kanal & Dashboard)** — Kanal-Versand (`log_action`) in `moderation.rs` ✓ + Event-Log in `events.rs`; Fehlt: Dashboard-Anzeige
-- [~] **Auto-Moderation & Anti-Spam** — Message-Handler mit Rolling-Window-Anti-Spam (`antispam_*`, konfigurierbare `autoaction`: warn/timeout/kick/ban) + Link-Whitelist-Purge in `events.rs` ✓; Fehlt: regelbasierte Filter (`automod_rule`: Wort-/Invite-Filter)
+- [~] **Auto-Moderation & Anti-Spam** — Message-Handler mit Rolling-Window-Anti-Spam (`antispam_*`, konfigurierbare `autoaction`: warn/timeout/kick/ban) + Link-Whitelist-Purge + regelbasierte Filter (`automod_rule`: Wort-Filter mit Wortgrenzen-Matching + Invite-Filter via `/automod rule add|remove|list`, Aktionen in `events.rs`) ✓; Fehlt: konfigurierbares Zeitfenster-Tracking über Grenzen des Taktzyklus hinaus (Threshold zählt pro Nachricht)
 - [~] **Anti-Raid & Join-Schutz** — Join-Event-Handler (`events.rs`): Account-Alter via Snowflake, Join-Rate-Tracker (`joins_last_hour`), `young_account`/`raid`-Events ✓; benötigt Intent `GUILD_MEMBERS` (inert bis Freischaltung)
 - [~] **Automatischer Lockdown** — `/lockdown`, `/lockdown-status`, `/whitelist` + Lockdown-Gate im Message-Handler (`events.rs`) ✓; automatische Trigger-Logik fehlt
 - [~] **Link- & Phishing-Schutz** — Link-Extraktion + Whitelist-Check + Purge in `events.rs` ✓ (`link_whitelist`); benötigt Intent `MESSAGE_CONTENT`; Phishing-Heuristik fehlt
@@ -160,13 +160,13 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 | Abschnitt | [x] | [~] | [ ] |
 |---|---|---|---|
 | 1. Multi-Guild & Architektur | 3 | 3 | 0 |
-| 2. Moderation & Sicherheit | 3 | 5 | 0 |
+| 2. Moderation & Sicherheit | 4 | 4 | 0 |
 | 3. Community & Voice | 6 | 1 | 1 |
 | 4. Ticketsystem | 3 | 2 | 4 |
 | 5. Dashboard & i18n | 0 | 0 | 7 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
 | 7. DB, Monitoring & Ops | 3 | 6 | 1 |
-| **Gesamt** | **20** | **21** | **15** |
+| **Gesamt** | **21** | **20** | **15** |
 
 > Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
 > unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen
