@@ -162,3 +162,118 @@ pub async fn remove(
         .map_err(|e| AppError::subsystem("bot-ticket-remove", e))?;
     Ok(())
 }
+
+/// Loads the ticket of the current channel and the caller's user id.
+async fn current_ticket(ctx: &Context<'_>) -> Result<(db::tickets::Ticket, i64), Error> {
+    let channel_id = i64::try_from(ctx.channel_id().get()).unwrap_or(0);
+    let Some(ticket) = db::tickets::get_ticket_by_channel(&ctx.data().pool, channel_id).await?
+    else {
+        return Err(AppError::NotFound("this channel is not a ticket".into()));
+    };
+    let uid = i64::try_from(ctx.author().id.get()).unwrap_or(0);
+    Ok((ticket, uid))
+}
+
+/// Sets the priority of the current ticket.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    guild_only,
+    description_localized("de", "Ticket-Priorität setzen"),
+    description_localized("en-US", "Set the ticket priority")
+)]
+pub async fn priority(
+    ctx: Context<'_>,
+    #[description = "low | medium | high | urgent"] level: String,
+) -> Result<(), Error> {
+    const LEVELS: &[&str] = &["low", "medium", "high", "urgent"];
+    let level = level.to_ascii_lowercase();
+    if !LEVELS.contains(&level.as_str()) {
+        return Err(AppError::Config(format!(
+            "unknown level '{level}' (use {})",
+            LEVELS.join(", ")
+        )));
+    }
+    let (ticket, uid) = current_ticket(&ctx).await?;
+    let is_admin = ctx
+        .author_member()
+        .await
+        .and_then(|m| m.permissions)
+        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
+    if !crate::events::ticket_may_act(&ctx.data().pool, &ticket, uid, is_admin).await? {
+        return Err(AppError::Forbidden(
+            "only the creator or the support team may change the priority".into(),
+        ));
+    }
+    db::tickets::set_priority(&ctx.data().pool, ticket.id, &level).await?;
+    ctx.say(format!(
+        "Priorität des Tickets #{} gesetzt: **{level}**.",
+        ticket.number
+    ))
+    .await
+    .map_err(|e| AppError::subsystem("bot-ticket-priority", e))?;
+    Ok(())
+}
+
+/// Adds or lists internal team notes of the current ticket.
+#[poise::command(
+    slash_command,
+    prefix_command,
+    guild_only,
+    description_localized("de", "Interne Team-Notiz hinzufügen oder anzeigen"),
+    description_localized("en-US", "Add or list an internal team note")
+)]
+pub async fn note(
+    ctx: Context<'_>,
+    #[description = "leer lassen für Liste / leave empty to list"] content: Option<String>,
+) -> Result<(), Error> {
+    let (ticket, uid) = current_ticket(&ctx).await?;
+    let is_admin = ctx
+        .author_member()
+        .await
+        .and_then(|m| m.permissions)
+        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
+    // Notes are internal: the ticket creator is excluded on purpose, so we
+    // check team/admin membership directly instead of `ticket_may_act`.
+    let in_team = match db::tickets::list_categories(&ctx.data().pool, ticket.guild_id)
+        .await?
+        .into_iter()
+        .find(|c| c.id == ticket.category_id)
+        .and_then(|c| c.team_id)
+    {
+        Some(tid) => db::tickets::list_team_members(&ctx.data().pool, tid)
+            .await?
+            .contains(&uid),
+        None => false,
+    };
+    if !is_admin && !in_team {
+        return Err(AppError::Forbidden(
+            "only the support team may use ticket notes".into(),
+        ));
+    }
+    match content {
+        Some(text) if !text.trim().is_empty() => {
+            db::tickets::add_note(&ctx.data().pool, ticket.id, uid, text.trim()).await?;
+            ctx.say("Interne Notiz gespeichert.")
+                .await
+                .map_err(|e| AppError::subsystem("bot-ticket-note", e))?;
+        }
+        _ => {
+            let notes = db::tickets::list_notes(&ctx.data().pool, ticket.id).await?;
+            if notes.is_empty() {
+                ctx.say("Keine internen Notizen.")
+                    .await
+                    .map_err(|e| AppError::subsystem("bot-ticket-note", e))?;
+            } else {
+                let lines: Vec<String> = notes
+                    .iter()
+                    .map(|(author, text, ts)| format!("• <@{author}> ({ts}): {text}"))
+                    .collect();
+                ctx.say(format!("**Interne Notizen**\\n{}", lines.join("\\n")))
+                    .await
+                    .map_err(|e| AppError::subsystem("bot-ticket-note", e))?;
+            }
+        }
+    }
+    Ok(())
+}

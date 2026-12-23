@@ -842,7 +842,12 @@ async fn ticket_action(
         .await;
     }
     let uid = i64::try_from(interaction.user.id.get()).unwrap_or(0);
-    if !ticket_may_act(pool, interaction, &ticket, uid).await? {
+    let is_admin = interaction
+        .member
+        .as_ref()
+        .and_then(|m| m.permissions)
+        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
+    if !ticket_may_act(pool, &ticket, uid, is_admin).await? {
         return respond(
             http,
             interaction,
@@ -887,21 +892,17 @@ async fn ticket_action(
 }
 
 /// True when the user may claim/close the ticket: creator, guild admin, or a
-/// member of the ticket category's support team.
-async fn ticket_may_act(
+/// member of the ticket category's support team. Shared with the ticket
+/// commands via [`crate::commands::tickets`].
+pub(crate) async fn ticket_may_act(
     pool: &SqlitePool,
-    interaction: &serenity::ComponentInteraction,
     ticket: &db::tickets::Ticket,
     uid: i64,
+    is_admin: bool,
 ) -> Result<bool, Error> {
     if uid == ticket.creator_id {
         return Ok(true);
     }
-    let is_admin = interaction
-        .member
-        .as_ref()
-        .and_then(|m| m.permissions)
-        .is_some_and(|p| p.contains(serenity::Permissions::ADMINISTRATOR));
     if is_admin {
         return Ok(true);
     }

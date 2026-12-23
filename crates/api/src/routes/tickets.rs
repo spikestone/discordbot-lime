@@ -73,9 +73,12 @@ pub async fn detail(
         "subject": ticket.subject,
         "rating": ticket.rating,
         "rating_comment": ticket.rating_comment,
-        "notes": notes.iter().map(|(a, c, t, _)| json!({
-            "author_id": a, "content": c, "created_at": t,
-        })).collect::<Vec<_>>(),
+        "notes": notes
+            .iter()
+            .map(|(a, c, t)| json!({
+                "author_id": a, "content": c, "created_at": t,
+            }))
+            .collect::<Vec<_>>(),
     })))
 }
 

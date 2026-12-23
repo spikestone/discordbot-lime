@@ -4,7 +4,7 @@
 //! gateway event handler ([`events`]) into the poise framework.
 
 mod commands;
-mod events;
+pub(crate) mod events;
 
 use std::sync::Arc;
 
@@ -79,6 +79,8 @@ pub fn build_framework(
                 commands::tickets::close(),
                 commands::tickets::add(),
                 commands::tickets::remove(),
+                commands::tickets::priority(),
+                commands::tickets::note(),
                 commands::voice::voice(),
                 commands::owner::approve(),
             ],
@@ -175,7 +177,7 @@ mod tests {
             .iter()
             .map(|command| &command.name[..])
             .collect();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 29);
         for expected in [
             "ping", "warn", "kick", "setup", "approve", "welcome", "roles", "automod", "voice",
         ] {

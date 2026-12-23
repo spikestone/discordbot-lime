@@ -298,11 +298,8 @@ pub async fn add_note(
 }
 
 /// Lists notes of a ticket.
-pub async fn list_notes(
-    pool: &SqlitePool,
-    ticket_id: i64,
-) -> Result<Vec<(i64, String, String, String)>> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+pub async fn list_notes(pool: &SqlitePool, ticket_id: i64) -> Result<Vec<(i64, String, String)>> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT author_id, content, created_at FROM ticket_note WHERE ticket_id = ?1 ORDER BY id",
     )
     .bind(ticket_id)
