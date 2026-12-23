@@ -83,6 +83,7 @@ pub fn build_framework(
                 commands::tickets::priority(),
                 commands::tickets::note(),
                 commands::tickets::team(),
+                commands::tickets::rate(),
                 commands::voice::voice(),
                 commands::owner::approve(),
             ],
@@ -179,7 +180,7 @@ mod tests {
             .iter()
             .map(|command| &command.name[..])
             .collect();
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 31);
         for expected in [
             "ping", "warn", "kick", "setup", "approve", "welcome", "roles", "automod", "voice",
         ] {

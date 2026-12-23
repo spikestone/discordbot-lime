@@ -411,6 +411,18 @@ pub async fn list_transcripts(
     Ok(rows)
 }
 
+/// Aggregated rating statistics of a guild: number of rated tickets and the
+/// average rating (0 when nothing was rated yet).
+pub async fn rating_summary(pool: &SqlitePool, guild_id: i64) -> Result<(i64, f64)> {
+    let row = sqlx::query_as::<_, (i64, Option<f64>)>(
+        "SELECT COUNT(*), AVG(rating) FROM ticket WHERE guild_id = ?1 AND rating IS NOT NULL",
+    )
+    .bind(guild_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((row.0, row.1.unwrap_or(0.0)))
+}
+
 /// Tickets eligible for auto-close: open/claimed, category has auto_close_hours,
 /// and no activity within the window.
 pub async fn list_auto_close_candidates(pool: &SqlitePool) -> Result<Vec<Ticket>> {

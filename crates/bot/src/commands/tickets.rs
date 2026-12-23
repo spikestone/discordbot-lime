@@ -440,3 +440,70 @@ pub async fn team_list(ctx: Context<'_>) -> Result<(), Error> {
         .map_err(|e| AppError::subsystem("bot-ticket-team-list", e))?;
     Ok(())
 }
+
+/// Modal for rating the current ticket (1-5 stars + optional comment).
+#[derive(Debug, poise::Modal)]
+#[name = "Ticket bewerten"]
+struct RateModal {
+    #[name = "Sterne (1-5)"]
+    #[placeholder = "z. B. 5"]
+    #[min_length = 1]
+    #[max_length = 1]
+    stars: String,
+    #[name = "Kommentar"]
+    #[paragraph]
+    comment: Option<String>,
+}
+
+/// Rates the current ticket via a modal (ticket creator only).
+#[poise::command(
+    slash_command,
+    guild_only,
+    description_localized("de", "Ticket bewerten (1-5 Sterne)"),
+    description_localized("en-US", "Rate the ticket (1-5 stars)")
+)]
+pub async fn rate(ctx: poise::ApplicationContext<'_, crate::Data, Error>) -> Result<(), Error> {
+    use poise::Modal as _;
+
+    let channel_id = i64::try_from(ctx.channel_id().get()).unwrap_or(0);
+    let Some(ticket) = db::tickets::get_ticket_by_channel(&ctx.data().pool, channel_id).await?
+    else {
+        return Err(AppError::NotFound("this channel is not a ticket".into()));
+    };
+    // Only the ticket creator rates the support experience.
+    let uid = i64::try_from(ctx.author().id.get()).unwrap_or(0);
+    if uid != ticket.creator_id {
+        return Err(AppError::Forbidden(
+            "only the ticket creator may rate it".into(),
+        ));
+    }
+    // The modal must be the first response to the interaction, so every check
+    // happens before showing it.
+    let Some(data) = RateModal::execute(ctx)
+        .await
+        .map_err(|e| AppError::subsystem("bot-ticket-rate", e))?
+    else {
+        // User did not submit in time; nothing to do.
+        return Ok(());
+    };
+    let stars: i64 = data
+        .stars
+        .trim()
+        .parse()
+        .map_err(|_| AppError::Config("rating must be a number between 1 and 5".into()))?;
+    if !(1..=5).contains(&stars) {
+        return Err(AppError::Config("rating must be between 1 and 5".into()));
+    }
+    let comment = data
+        .comment
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    db::tickets::set_rating(&ctx.data().pool, ticket.id, stars, comment).await?;
+    ctx.send(
+        poise::CreateReply::default().content(format!("Danke für die Bewertung: {stars}/5 ★")),
+    )
+    .await
+    .map_err(|e| AppError::subsystem("bot-ticket-rate", e))?;
+    Ok(())
+}

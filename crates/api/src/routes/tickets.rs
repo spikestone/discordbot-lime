@@ -180,3 +180,20 @@ pub async fn list_categories(
         "auto_close_hours": c.auto_close_hours,
     })).collect::<Vec<_>>() })))
 }
+
+/// GET /api/v1/tickets/stats?guild_id= — rating aggregation.
+pub async fn stats(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<GuildQuery>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, q.guild_id).await?;
+    if !user.has("tickets.view", &perms) {
+        return Err(AppError::Forbidden("missing permission".into()));
+    }
+    let (rated, average) = db::tickets::rating_summary(&state.pool, q.guild_id).await?;
+    Ok(Json(json!({
+        "rated_tickets": rated,
+        "average_rating": average,
+    })))
+}
