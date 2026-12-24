@@ -40,7 +40,8 @@ pub async fn xp(
 /// Body of XP config updates.
 #[derive(Debug, Deserialize)]
 pub struct XpBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
     /// XP system on/off.
     #[serde(default)]

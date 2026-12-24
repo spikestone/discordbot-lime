@@ -18,7 +18,8 @@ pub async fn list(State(state): State<AppState>, user: AuthUser) -> impl IntoRes
         .filter(|g| user.is_bot_owner || g.enabled == 1)
         .map(|g| {
             json!({
-                "guild_id": g.guild_id,
+                // Snowflake as string: JS drops precision above 2^53-1.
+                "guild_id": g.guild_id.to_string(),
                 "enabled": g.enabled == 1,
                 "language": g.language,
                 "maintenance_mode": g.maintenance_mode == 1,
@@ -48,7 +49,8 @@ pub async fn status(
     }
     match db::servers::get(&state.pool, q.guild_id).await {
         Ok(Some(g)) => Ok(Json(json!({
-            "guild_id": g.guild_id,
+            // Snowflake as string: JS drops precision above 2^53-1.
+            "guild_id": g.guild_id.to_string(),
             "enabled": g.enabled == 1,
             "maintenance_mode": g.maintenance_mode == 1,
             "language": g.language,

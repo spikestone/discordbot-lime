@@ -107,7 +107,8 @@ Axum-Handler → Session aus Cookie → RBAC-Check `require_permission(guild, us
 
 - Quelle: `.env` (dev) bzw. `/etc/discord-bot/config.env` (Produktion), via `dotenvy` + Validierung in `shared::config::Config`.
 - Pflicht: `DATABASE_URL`, `DISCORD_TOKEN` (beide als `secrecy::SecretString`, nie geloggt), `DASHBOARD_BIND_ADDR`, `OAUTH2_CLIENT_ID`, `OAUTH2_CLIENT_SECRET`, `ENCRYPTION_KEY` (AES-GCM, 32 Byte, Base64).
-- Optional: `BOT_OWNER_IDS` (Discord-IDs), `LOG_LEVEL`, `RUST_LOG`.
+- Optional: `BOT_OWNER_IDS` (Discord-IDs), `LOG_LEVEL`, `RUST_LOG`, `DASHBOARD_DIR`.
+- **Statisches Dashboard:** Die Axum-API liefert das Vanilla-JS-Frontend aus `dashboard/` (`index.html`, `app.js`, `i18n.js`, `app.css`) unter `http://<bind>/dashboard` aus (`tower-http::services::ServeDir`, kein Build-Schritt, öffentliche Auslieferung — Auth läuft über `/api/v1/auth/*`). Verzeichnisauflösung (`crates/api/src/lib.rs::dashboard_dir`): erst `DASHBOARD_DIR` (nützlich, wenn der Arbeitsplatz von der Checkouts liegt, z. B. bei systemd mit separatem Deploy-Verzeichnis), sonst `dashboard/` im Workspace-Wurzel. Existiert keins, wird `/dashboard` übersprungen (API-Betrieb ohne Frontend bleibt möglich).
 - Keine fest eingebauten Zugangsdaten, keine Secrets im Git (`.gitignore` forciert `.env`).
 
 ## 8. Architektur-Entscheidungen (Kurzes ADR)

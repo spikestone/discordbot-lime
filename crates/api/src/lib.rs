@@ -18,6 +18,8 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use tower_http::cors::CorsLayer;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::services::ServeDir;
+use tracing::info;
 
 use crate::auth::AuthUser;
 use crate::state::app_state;
@@ -29,6 +31,10 @@ mod routes;
 mod state;
 
 /// Builds the axum router with all routes.
+///
+/// Besides `/api/v1/*` this serves the static single-page dashboard under
+/// `/dashboard` (see [`dashboard_dir`]); when no dashboard directory exists
+/// the route stays unmounted and startup continues unaffected.
 pub fn router(state: AppState) -> Router {
     // Error responses never leak internals; log instead.
     let api = Router::new()
@@ -36,11 +42,13 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/permissions", get(routes::rbac::my_permissions))
         .route("/servers", get(routes::servers::list))
         .route("/servers/status", get(routes::servers::status))
         .route("/servers/approve", post(routes::servers::approve))
         .route("/servers/disable", post(routes::servers::disable))
         .route("/servers/maintenance", post(routes::servers::maintenance))
+        .route("/users", get(routes::rbac::list_dashboard_users))
         .route(
             "/roles",
             get(routes::rbac::list_roles)
@@ -100,9 +108,12 @@ pub fn router(state: AppState) -> Router {
         .route("/system/notifications", get(routes::system::notifications))
         .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))) });
 
-    Router::new()
+    // Static dashboard (single-page app) layered outside the `/api/v1` nest.
+    let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/health", get(api_health))
+        // Convenience: the bare host URL lands on the dashboard, not a 404.
+        .route("/", get(root_redirect))
         .nest("/api/v1", api)
         .layer(RequestBodyLimitLayer::new(64 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -110,8 +121,40 @@ pub fn router(state: AppState) -> Router {
             security_headers,
         ))
         // LAN-only deployment; CORS stays permissive for the local dashboard.
-        .layer(CorsLayer::permissive())
-        .with_state(state)
+        .layer(CorsLayer::permissive());
+
+    match dashboard_dir() {
+        Some(dir) => {
+            info!(dir = %dir.display(), "serving static dashboard");
+            app = app.nest_service("/dashboard", ServeDir::new(dir));
+        }
+        None => {
+            info!("no dashboard directory found; /dashboard is disabled");
+        }
+    }
+
+    app.with_state(state)
+}
+
+/// Resolves the dashboard asset directory.
+///
+/// Resolution order:
+/// 1. `DASHBOARD_DIR` environment variable (useful for deployments where the
+///    working directory differs from the source checkout),
+/// 2. `dashboard/` at the workspace root (repo checkout layout: the manifest
+///    lives in `crates/api`, so the frontend is two levels up).
+///
+/// Returns `None` when neither location exists, so a missing frontend never
+/// breaks API-only deployments.
+fn dashboard_dir() -> Option<std::path::PathBuf> {
+    if let Ok(dir) = std::env::var("DASHBOARD_DIR") {
+        let path = std::path::PathBuf::from(dir);
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dashboard");
+    path.is_dir().then_some(path)
 }
 
 /// Adds security headers (XSS/clickjacking hardening) to every response.
@@ -143,6 +186,14 @@ async fn security_headers(
 /// Liveness probe: process is up.
 async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({ "status": "ok" })))
+}
+
+/// Redirects the bare host URL to the dashboard (which lives under `/dashboard`).
+async fn root_redirect() -> impl IntoResponse {
+    (
+        StatusCode::SEE_OTHER,
+        [(axum::http::header::LOCATION, "/dashboard")],
+    )
 }
 
 /// Readiness probe: process is up AND the database answers.

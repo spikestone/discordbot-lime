@@ -44,10 +44,21 @@ async fn run() -> Result<()> {
         core = core::crate_info().1,
         "starting application"
     );
+    // Without a configured bot owner nobody can run `/approve` or the
+    // bot-owner-only API routes, so every guild the bot joins would sit in
+    // "pending approval" forever. Surface that misconfiguration at startup.
+    if config.bot_owner_ids.is_empty() {
+        warn!(
+            "BOT_OWNER_IDS is empty — no one can approve servers (/approve) \
+             or use bot-owner-only routes; set it in your .env"
+        );
+    }
 
     // Database: pool + migrations.
     let pool = Arc::new(db::create_pool(&config.database_url_exposed()).await?);
     db::run_migrations(&pool).await?;
+    // Idempotent RBAC bootstrap: permission catalogue + default global roles.
+    db::rbac::seed(&pool).await?;
     // Uptime bookkeeping (start time + restart counter in `system_info`).
     core::uptime::record_start(&pool).await?;
 

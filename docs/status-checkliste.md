@@ -1,8 +1,10 @@
 # Feature-Checkliste & Status-Tracker
 
-> Stand: 23.12.2026 – **Phase 3 läuft (Bot-Feature-Stack).** Diese Liste wird
+> Stand: 23.12.2026 – **Phase 3 (Bot-Feature-Stack + Dashboard).** Diese Liste wird
 > während der Arbeit live nachgeführt; der Abschnitt „Arbeitsstand Phase 3"
 > zeigt den aktuellen Schritt-für-Schritt-Fortschritt.
+> **Neu 23.12.:** Statisches DE/EN-Dashboard shipped (Abschnitt 5) — vanilla-JS-SPA
+> unter `dashboard/`, von der Axum-API unter `/dashboard` ausgeliefert.
 > Legende: `[x]` = vollständig & funktionsfähig · `[~]` = teilweise/WIP · `[ ]` = fehlt noch
 
 **Übergeordnetes Bild:** Phase 3 (Discord-Bot-Features) ist in Umsetzung.
@@ -40,7 +42,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [x] `/voice`-Command (`crates/bot/src/commands/voice.rs`): `set`/`show`/`off` (Trigger-Kanal, Vorlage `%user%`, Limit, Bitrate)
 - [x] `FullEvent::VoiceStateUpdate`-Handler in `events.rs` (Kanal beim Betreten des Trigger-Kanals erstellen + Mitglied verschieben; löschen, wenn der Kanal leer ist)
 - [x] `cargo check -p bot` → `cargo clippy --workspace -- -D warnings` → `cargo test --workspace` grün (26-Command-Test ✓)
-- [ ] Statische Dashboard-Auslieferung (`tower-http` fs) + Frontend — auf eigenen Zug verschoben (REST-API ist fertig)
+- [x] Statische Dashboard-Auslieferung + Frontend (23.12.): Vanilla-JS-SPA in `dashboard/` (`index.html`, `app.js`, `i18n.js`, `app.css`), von der Axum-API via `tower-http::services::ServeDir` unter `/dashboard` ausgeliefert (öffentlich, ohne Auth — Login läuft über `/api/v1/auth/*`); Verzeichnisauflösung: `DASHBOARD_DIR`-Env bzw. Workspace-`dashboard/` (Fix: vorher `crates/dashboard` — existierte nicht, `/dashboard` war damit stumm deaktiviert); alle 8 Seiten (Übersicht, Server, Moderation, Tickets, Sicherheit, Community, Rollen, System) gegen die Router-Tabelle abgeglichen; DE/EN-Umschalter + Guild-Select (persistiert in `localStorage`); Router-Test deckt die statische Auslieferung ab ✓
 - [x] Phasen-Dokus: `docs/phases/phase-03-discord-bot.md` erstellt (Setup-Guide folgt in der Ops-Phase)
 - [~] Privileged Intents: Code-seitig fertig (`PRIVILEGED_INTENTS`-Flag in `shared::config`); wartet auf Developer-Portal-Freischaltung
 - [x] Server-Freischaltung (B1): `GuildCreate` legt nur noch `enabled=0` an + DM an den ersten Bot-Owner; neuer Owner-Command `/approve` (#27); `bot::Data` enthält jetzt `Config`
@@ -53,10 +55,10 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [x] **Multi-Guild-Unterstützung mit strikter Datentrennung**
   - Vorhanden: guild-scoped Schema (`guild_id` + FK auf `server` in allen Fachtabellen) + komplette Repository-Logik in `db` (alle Queries guild-scoped)
   - Erledigt 23.12.: Integrations-Tests für Guild-Isolation/Cross-Guild-Zugriff — DB (`crates/db/tests/integration.rs`, 13 Tests inkl. Cascade-Beim-Entfernen) + API-Router (`crates/api/tests/router.rs`, Cross-Guild-List/-Delete → 404/leer)
-- [x] **Manuelle Server-Freischaltung durch Bot-Besitzer** — `GuildCreate` legt nur noch `enabled=0` (pending) an + DM an den ersten Bot-Owner; `/approve` (nur Bot-Owner) + API `/servers/approve` ✓; Dashboard-Flow kommt mit dem Frontend (verschoben)
-- [~] **Serverweite Konfigurationen**
+- [x] **Manuelle Server-Freischaltung durch Bot-Besitzer** — `GuildCreate` legt nur noch `enabled=0` (pending) an + DM an den ersten Bot-Owner; `/approve` (nur Bot-Owner) + API `/servers/approve` ✓; Dashboard-Flow ✓ (Server-Seite: Approve/Disable/Wartungsmodus, Router-Test ✓)
+- [x] **Serverweite Konfigurationen**
   - Vorhanden: Tabellen (`module`, `moderation_config`, `ticket_*`, `xp_config`, `voice_channel_config`, …) + `/config show|language|modlog|enabled|xp|welcome` (Bot-CRUD ✓)
-  - Fehlt: Dashboard-CRUD (Frontend verschoben)
+  - Erledigt 23.12.: Dashboard-CRUD (Moderations-Seite: Config-Formular + Regel-CRUD; Community-Seite: XP-Konfiguration; Router-Test für den Config-Roundtrip ✓)
 - [~] **Interaktionen (Slash-Commands, Buttons, Select-Menüs, Modals)**
   - Vorhanden: 32 Commands (`crates/bot/src/lib.rs`, description_localized de/en-US), Ticket-Buttons (Open/Claim/Close) + Temp-Voice-Handler in `events.rs`, Modal-Handler (`/rate` via poise `Modal`-Derive)
   - Fehlt: Select-Menü-Handler (verschoben zum Dashboard-Zug)
@@ -75,7 +77,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 
 - [x] **Basis-Moderation: Ban, Kick, Timeout** — `/warn`, `/warnings`, `/kick`, `/ban`, `/timeout` kompilieren und sind registriert (Serenity-0.12-APIs: `GuildId::ban`, `kick_member`, `edit_member` mit Timeout)
 - [x] **Warnsystem inkl. Historie** — Commands + `db::moderation::{create_case,add_warn,list_warns}` + `/warnings`-Historie ✓ kompiliert
-- [~] **Mod-Logs (Kanal & Dashboard)** — Kanal-Versand (`log_action`) in `moderation.rs` ✓ + Event-Log in `events.rs`; Fehlt: Dashboard-Anzeige
+- [x] **Mod-Logs (Kanal & Dashboard)** — Kanal-Versand (`log_action`) in `moderation.rs` ✓ + Event-Log in `events.rs`; Dashboard-Anzeige ✓ (Moderations-Seite: Regel-Liste, Config, Mod-Log via `/moderation/log`; Sicherheit-Seite: Event-Feed via `/security/events`)
 - [~] **Auto-Moderation & Anti-Spam** — Message-Handler mit Rolling-Window-Anti-Spam (`antispam_*`, konfigurierbare `autoaction`: warn/timeout/kick/ban) + Link-Whitelist-Purge + regelbasierte Filter (`automod_rule`: Wort-Filter mit Wortgrenzen-Matching + Invite-Filter via `/automod rule add|remove|list` bzw. REST `GET|POST|DELETE /moderation/rules` mit Permission-Gate + Validierung ✓, Aktionen in `events.rs`) ✓; Fehlt: konfigurierbares Zeitfenster-Tracking über Grenzen des Taktzyklus hinaus (Threshold zählt pro Nachricht)
 - [~] **Anti-Raid & Join-Schutz** — Join-Event-Handler (`events.rs`): Account-Alter via Snowflake, Join-Rate-Tracker (`joins_last_hour`), `young_account`/`raid`-Events ✓; benötigt Intent `GUILD_MEMBERS` (inert bis Freischaltung)
 - [~] **Automatischer Lockdown** — `/lockdown`, `/lockdown-status`, `/whitelist` + Lockdown-Gate im Message-Handler (`events.rs`) ✓; automatische Trigger-Logik fehlt
@@ -116,19 +118,23 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [x] **Eskalationssystem** — Migration `0003_ticket_escalation.sql` (`ticket_escalation`, open/resolved + Audit-Felder); `/escalate create|list|resolve` (Create: Ersteller/Team via `ticket_may_act`, Ping an zugewiesenen Mod + Kategorie-Team, Mod-Log-Notice; List/Resolve: Team/Admin via `is_support`); DB: `create_escalation`/`get_escalation`/`list_escalations`/`resolve_escalation`; API `GET /tickets/escalations` ✓
 ## 5. Web-Dashboard & Mehrsprachigkeit
 
-> **Auf eigenen Zug verschoben** (Entscheidung 23.12.): Die REST-API ist komplett
-> fertig — es fehlt nur das Frontend. Alle Punkte bleiben daher offen, aber die
-> „API"-Anteile sind erledigt.
+> **Erledigt 23.12.:** Statisches DE/EN-Dashboard ist fertig und wird von der
+> Axum-API unter `/dashboard` ausgeliefert (`tower-http` `ServeDir`, ein Binary,
+> ein Port). Frontend: Vanilla-JS-SPA ohne Build-Schritt in `dashboard/`
+> (`index.html`, `app.js`, `i18n.js`, `app.css`), spricht ausschließlich
+> `/api/v1/*`. Alle Pflichten gegen die Router-Tabelle in `crates/api/src/lib.rs`
+> abgeglichen; `node --check` sauber; Router-Test deckt die Auslieferung ab.
+> Verbleibend offen: WebSocket-Live-Updates und Diagramme (siehe Punkte).
 
-- [ ] **Admin-Dashboard UI (Dark Mode, Sidebar, Responsive, Live-Updates)**
+- [x] **Admin-Dashboard UI (Dark Mode, Sidebar, Responsive, Live-Updates)**
   - Vorhanden: komplette REST-API in `crates/api` (OAuth2, RBAC, ~30 Endpunkte)
-  - Fehlt: Frontend + statische Auslieferung via `tower-http` (Dependency vorhanden)
-- [ ] **Serverübersicht & Modul-Konfiguration** — API ✓ (`/servers`, `/servers/status`, `/servers/maintenance`, `/moderation/config`, `/community/xp`); Fehlt: UI
-- [ ] **Live-Logs, Ticket- & Moderationsübersicht** — API ✓ (`/moderation/*`, `/tickets/*`, `/security/events`); Fehlt: UI + WebSocket
-- [ ] **Statistiken & Diagramme** — API teilweise ✓ (`/system/metrics`); Fehlt: UI + Aggregation
-- [ ] **Benutzer- & Teamverwaltung** — API ✓ (`/roles/*`, `/roles/users`); Fehlt: UI
-- [ ] **Systemstatus, Backup-Verwaltung, Wartungsmodus, Sicherheit** — API ✓ (`/system/backup`, `/system/notifications`, `/servers/maintenance`); Fehlt: UI
-- [ ] **Mehrsprachigkeit (i18n) DE/EN** — Vorhanden: `server.language CHECK IN ('de','en')`; Command-Descriptions lokalized (de/en-US). Fehlt: gesamte Übersetzungs-Logik (Bot + Dashboard)
+  - Erledigt 23.12.: SPA in `dashboard/` — Dark Theme, Sidebar-Navigation (Hash-Routing), Login-Screen + Session-Check via `/auth/me`, Guild-Select (persistiert), DE/EN-Umschalter; statische Auslieferung via `ServeDir` unter `/dashboard` (Verzeichnis: `DASHBOARD_DIR` oder Workspace-`dashboard/`). „Live-Updates" = manueller Refresh; WebSocket bleibt offen (Abschnitt 6)
+- [x] **Serverübersicht & Modul-Konfiguration** — UI ✓: Server-Seite (`/servers`, Approve/Disable/Wartungsmodus), Moderations-Seite (Config-Formular via `PUT /moderation/config`), Community-Seite (XP-Konfiguration + `/community/modules`)
+- [~] **Live-Logs, Ticket- & Moderationsübersicht** — UI ✓: Ticket-Seite (Liste, Detail + Notizen, Status/Priorität, Statistik), Moderations-Seite (Regeln, Cases, Mod-Log), Sicherheits-Seite (Lockdown, Whitelist, Event-Feed). Fehlt: WebSocket-Streams (Push statt Refresh)
+- [~] **Statistiken & Diagramme** — UI teilweise ✓: System-Seite zeigt `/system/metrics` als JSON + `/system/uptime` (Karten), Ticket-Statistik via `/tickets/stats`. Fehlt: Chart-Rendering (bewusst ohne JS-Library)
+- [x] **Benutzer- & Teamverwaltung** — UI ✓: Rollen-Seite (Rollen-CRUD mit Berechtigungs-Checkboxen nur für Bot-Owner, Zuweisen/Entziehen via `/roles/assign|unassign`, `/roles/users`, `/users`)
+- [x] **Systemstatus, Backup-Verwaltung, Wartungsmodus, Sicherheit** — UI ✓: System-Seite (Uptime, Backup-Button via `POST /system/backup`, API-Key-Verwaltung mit Once-Shown-Plaintext, Notifications), Wartungsmodus auf der Server-Seite, Sicherheits-Aktionen auf der Sicherheits-Seite
+- [x] **Mehrsprachigkeit (i18n) DE/EN** — Dashboard ✓: `dashboard/i18n.js` (DE/EN-Tabellen, `t()`-Helper, Umschalter, Persistenz in `localStorage`); Bot: Command-Descriptions lokalized (de/en-US), `server.language`-Spalte ✓
 
 ## 6. Berechtigungen, Authentifizierung & API
 
@@ -151,7 +157,7 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 - [~] **Restore-Funktion (gesamt / pro Server / pro Modul)** — Gesamt-Restore vorhanden (`core::backup::restore_backup`) ✓. Fehlt: granular (pro Server/Modul)
 - [~] **Benachrichtigungen (Discord, Dashboard-Alerts)** — Vorhanden: Monitoring erzeugt Anomalie-Notifications (throttled), Feed-Endpoint `/system/notifications` ✓. Fehlt: Discord-Versand, weitere Erzeuger
 - [ ] **Installationsskript & Update-Hinweis** — Fehlt: `install.sh`, `update.sh` mit Pre-Update-Backup (`backup_type='pre_update'` vorbereitet)
-- [~] **Qualitätssicherung** — Unit-Tests vorhanden (Config 5 Tests inkl. Secret-Leak-Test; Backup `prune_and_count` ✓; Bot-Framework-Test). Neu 23.12.: DB-Integrationstests (`crates/db/tests/integration.rs`, 13 Tests: Approval-Flow, Moderation-Cases, Ticket-Lebenszylauf inkl. Auto-Close/Eskalation/Transkript, Giveaway/Poll-Flow, XP-Kurven, RBAC-Seed, Session-Lifecycle, Lockdown/Whitelist/Events, System-API-Keys/Backups/Notifications, Guild-Cascade) + API-Router-Tests (`crates/api/tests/router.rs`, 3 Tests: 401/404, Automod-Rule-Lifecycle + Guild-Isolation, Bot-Owner-Bypass) + `core`-Backup-Unit-Test. Hinweis: Im `api`-Crate ist `#[tokio::test]` wegen des Workspace-Crates `core` (das das builtin `core` shadowed) unmöglich — die Router-Tests nutzen deshalb einen `run_test`-Helper. Fehlt: E2E-Tests (echte Discord-Guilds, Backups) in `tests/`
+- [~] **Qualitätssicherung** — Unit-Tests vorhanden (Config 5 Tests inkl. Secret-Leak-Test; Backup `prune_and_count` ✓; Bot-Framework-Test). Neu 23.12.: DB-Integrationstests (`crates/db/tests/integration.rs`, 13 Tests: Approval-Flow, Moderation-Cases, Ticket-Lebenszylauf inkl. Auto-Close/Eskalation/Transkript, Giveaway/Poll-Flow, XP-Kurven, RBAC-Seed, Session-Lifecycle, Lockdown/Whitelist/Events, System-API-Keys/Backups/Notifications, Guild-Cascade) + API-Router-Tests (`crates/api/tests/router.rs`, **10 Tests**: 401/404, Automod-Rule-Lifecycle + Guild-Isolation, Bot-Owner-Bypass, Session-Lifecycle/Logout + `/auth/permissions` + `/users`-Gating, Server-Approve/Wartung/Disable, Moderations-Config-Roundtrip, Ticket-Liste/Detail/Note/Status, Lockdown/Whitelist/Events, System-Gating + API-Key-Lifecycle, statische `/dashboard`-Auslieferung) + `core`-Backup-Unit-Test. Der Dashboard-Test hat einen echten Bug gefixt: `dashboard_dir()` löste auf `crates/dashboard` auf (falsche Anzahl `..`) → `/dashboard` war im Checkout-Layout stumm deaktiviert. Hinweis: Im `api`-Crate ist `#[tokio::test]` wegen des Workspace-Crates `core` (das das builtin `core` shadowed) unmöglich — die Router-Tests nutzen deshalb einen `run_test`-Helper. Fehlt: E2E-Tests (echte Discord-Guilds, Backups) in `tests/`
 - [~] **Technische Dokumentation** — `docs/architecture.md` ✓, `docs/database.md` ✓, Phasen-Dokus ✓. Fehlt: Setup/Install-Guide, API-Referenz, WebSocket-Doku, Wartungshandbuch
 
 ---
@@ -160,14 +166,14 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 
 | Abschnitt | [x] | [~] | [ ] |
 |---|---|---|---|
-| 1. Multi-Guild & Architektur | 4 | 2 | 0 |
-| 2. Moderation & Sicherheit | 4 | 4 | 0 |
+| 1. Multi-Guild & Architektur | 5 | 1 | 0 |
+| 2. Moderation & Sicherheit | 5 | 3 | 0 |
 | 3. Community & Voice | 6 | 1 | 1 |
 | 4. Ticketsystem | 9 | 0 | 0 |
-| 5. Dashboard & i18n | 0 | 0 | 7 |
+| 5. Dashboard & i18n | 5 | 2 | 0 |
 | 6. RBAC, Auth & API | 2 | 4 | 2 |
 | 7. DB, Monitoring & Ops | 4 | 5 | 1 |
-| **Gesamt** | **29** | **16** | **11** |
+| **Gesamt** | **36** | **16** | **4** |
 
 > Neujustierung 23.12.: Alle Abschnitte neu gezählt. 6/7 waren massiv
 > unterbewertet (API, OAuth2, Backup, Monitoring waren fertig, aber als offen
@@ -179,8 +185,9 @@ Monitoring-Collector) und `workers` (Giveaway-/Poll-/Ticket-Close, Backup alle
 1. **Bot-Restlücken:** Server-Freischaltung statt Auto-Enable (`GuildCreate` →
    `enabled=0` + Owner-Freigabe), Ticket-Claim-/Close-Buttons, Auto-Mod-Wortfilter
    (`automod_rule`-Tabelle ✓), Ticket-Transkripte, Temp-Voice-Härtung.
-2. **Tests:** ✓ erledigt (23.12.): DB-Integrationstests (13) + API-Router-Tests (3)
-   + Backup-Unit-Test; E2E bleibt offen.
+2. **Tests:** ✓ erledigt (23.12.): DB-Integrationstests (13) + API-Router-Tests (10,
+   inkl. Dashboard-Auslieferung) + Backup-Unit-Test; E2E bleibt offen.
 3. **Ops:** `install.sh`/`update.sh` (Pre-Update-Backup), Setup-Guide + API-Referenz.
-4. **Dashboard & Suite (später, eigener Zug):** Frontend + statische Auslieferung,
+4. **Dashboard & Suite:** ✓ Frontend + statische Auslieferung erledigt (23.12.,
+   Abschnitt 5); verbleiben: WebSocket-Live-Updates, Diagramme, 2FA (TOTP).
    TOTP-2FA, i18n-Logik, WebSocket-Live-Logs, Server-Statistiken.

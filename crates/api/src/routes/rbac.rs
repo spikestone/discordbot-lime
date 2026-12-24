@@ -29,7 +29,8 @@ pub async fn list_roles(
 /// Body of role mutation endpoints.
 #[derive(Debug, Deserialize)]
 pub struct RoleBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
     /// Role name.
     pub name: String,
@@ -79,7 +80,8 @@ pub struct RoleIdQuery {
 /// Body of user-role assignment endpoints.
 #[derive(Debug, Deserialize)]
 pub struct AssignBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
     /// Target dashboard user.
     pub user_id: i64,
@@ -134,4 +136,38 @@ pub async fn list_users(
         "role_name": rname,
     })).collect::<Vec<_>>() }),
     ))
+}
+
+/// GET /api/v1/auth/permissions?guild_id= — effective permissions of the
+/// caller in a guild (drives dashboard UI gating; bot owners get the full
+/// bypass via [`AuthUser::has`], but here they see the raw granted list).
+pub async fn my_permissions(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<GuildQuery>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, q.guild_id).await?;
+    Ok(Json(json!({ "permissions": perms })))
+}
+
+/// GET /api/v1/users?guild_id= — dashboard user directory.
+///
+/// Requires `users.manage` (bot owners bypass); powers the role-assignment
+/// UI which needs to pick target users.
+pub async fn list_dashboard_users(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<GuildQuery>,
+) -> shared::error::Result<impl IntoResponse> {
+    let perms = db::rbac::permissions_for(&state.pool, user.user_id, q.guild_id).await?;
+    if !user.has("users.manage", &perms) {
+        return Err(AppError::Forbidden("missing permission".into()));
+    }
+    let rows = db::users::list_all(&state.pool).await?;
+    Ok(Json(json!({ "users": rows.iter().map(|u| json!({
+        "user_id": u.id,
+        "discord_user_id": u.discord_user_id,
+        "username": u.username,
+        "created_at": u.created_at,
+    })).collect::<Vec<_>>() })))
 }

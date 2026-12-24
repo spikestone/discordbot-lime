@@ -84,11 +84,18 @@ impl Config {
             })
             .unwrap_or_default();
 
-        // Redirect URI defaults to the dashboard bind address.
+        // Redirect URI defaults to the dashboard bind address. A wildcard
+        // bind (0.0.0.0 / ::) is not a browser-usable host, so the derived
+        // redirect points at localhost instead — otherwise the OAuth2
+        // callback would bounce to an unreachable address.
         let oauth2_redirect_uri = get_opt("OAUTH2_REDIRECT_URI").unwrap_or_else(|| {
+            let host = if dashboard_bind.ip().is_unspecified() {
+                "localhost".to_string()
+            } else {
+                dashboard_bind.ip().to_string()
+            };
             format!(
-                "http://{}:{}{}",
-                dashboard_bind.ip(),
+                "http://{host}:{}{}",
                 dashboard_bind.port(),
                 oauth_callback_path()
             )
@@ -175,6 +182,31 @@ mod tests {
         assert_eq!(cfg.dashboard_bind.to_string(), "0.0.0.0:8080");
         assert!(cfg.bot_owner_ids.is_empty());
         assert_eq!(cfg.log_level, "info");
+    }
+
+    #[test]
+    fn wildcard_bind_derives_localhost_redirect() {
+        let env = full_env();
+        let cfg = Config::from_env_source(|k| env.get(k).cloned()).expect("should load");
+        // 0.0.0.0 is not browser-usable; the derived redirect must be localhost.
+        assert_eq!(
+            cfg.oauth2_redirect_uri,
+            "http://localhost:8080/api/v1/auth/callback"
+        );
+    }
+
+    #[test]
+    fn explicit_redirect_uri_wins_over_derivation() {
+        let mut env = full_env();
+        env.insert(
+            "OAUTH2_REDIRECT_URI".to_string(),
+            "https://bot.example.org/api/v1/auth/callback".to_string(),
+        );
+        let cfg = Config::from_env_source(|k| env.get(k).cloned()).expect("should load");
+        assert_eq!(
+            cfg.oauth2_redirect_uri,
+            "https://bot.example.org/api/v1/auth/callback"
+        );
     }
 
     #[test]

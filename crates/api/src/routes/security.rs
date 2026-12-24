@@ -27,14 +27,16 @@ pub async fn status(
         "locked": lockdown.as_ref().is_some_and(|l| l.locked == 1),
         "locked_at": lockdown.as_ref().and_then(|l| l.locked_at.clone()),
         "reason": lockdown.as_ref().and_then(|l| l.reason.clone()),
-        "whitelist": whitelist,
+        // Snowflakes as strings: JS drops precision above 2^53-1.
+        "whitelist": whitelist.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
     })))
 }
 
 /// Body of lockdown mutations.
 #[derive(Debug, Deserialize)]
 pub struct LockdownBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
     /// Lock or unlock.
     pub locked: bool,
@@ -80,9 +82,11 @@ pub async fn set_lockdown(
 /// Body of whitelist mutations.
 #[derive(Debug, Deserialize)]
 pub struct WhitelistBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
-    /// Target user.
+    /// Target user (Discord snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub user_id: i64,
 }
 

@@ -283,7 +283,8 @@ pub async fn me(State(state): State<AppState>, user: AuthUser) -> impl IntoRespo
         "username": user.username,
         "is_bot_owner": user.is_bot_owner,
         "guilds": guilds.iter().map(|g| json!({
-            "guild_id": g.guild_id,
+            // Snowflake as string: JS drops precision above 2^53-1.
+            "guild_id": g.guild_id.to_string(),
             "enabled": g.enabled == 1,
             "language": g.language,
             "maintenance_mode": g.maintenance_mode == 1,

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>discordbot-lime Dashboard</title>
+  <link rel="stylesheet" href="/dashboard/app.css">
+</head>
+<body>
+  <!-- Login gate (shown until /auth/me succeeds) -->
+  <div id="login-screen" class="login hidden">
+    <div class="login-box card">
+      <h1 class="brand">🍋 discordbot-lime</h1>
+      <p data-i18n="login_hint" class="muted"></p>
+      <a class="btn btn-primary btn-block" href="/api/v1/auth/login" data-i18n="login_button"></a>
+    </div>
+  </div>
+
+  <!-- Authenticated app shell -->
+  <div id="app" class="layout hidden">
+    <aside class="sidebar">
+      <div class="brand">🍋 discordbot-lime</div>
+      <nav id="nav">
+        <a href="#overview" data-page="overview" data-i18n="nav_overview"></a>
+        <a href="#servers" data-page="servers" data-i18n="nav_servers"></a>
+        <a href="#moderation" data-page="moderation" data-i18n="nav_moderation"></a>
+        <a href="#tickets" data-page="tickets" data-i18n="nav_tickets"></a>
+        <a href="#community" data-page="community" data-i18n="nav_community"></a>
+        <a href="#security" data-page="security" data-i18n="nav_security"></a>
+        <a href="#roles" data-page="roles" data-i18n="nav_roles"></a>
+        <a href="#system" data-page="system" data-i18n="nav_system"></a>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="user-info" class="muted"></div>
+        <div class="row">
+          <button id="lang-toggle" class="btn btn-sm" type="button"></button>
+          <button id="logout" class="btn btn-sm btn-danger" type="button" data-i18n="logout"></button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <h1 id="page-title"></h1>
+        <div class="row">
+          <label class="muted" for="guild-select" data-i18n="guild"></label>
+          <select id="guild-select"></select>
+        </div>
+      </div>
+      <div id="content"></div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/dashboard/i18n.js"></script>
+  <script src="/dashboard/app.js"></script>
+</body>
+</html>

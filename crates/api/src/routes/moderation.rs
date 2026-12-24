@@ -86,7 +86,8 @@ pub async fn audit_log(
 /// Body of moderation config updates.
 #[derive(Debug, Deserialize)]
 pub struct ConfigBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
     /// Anti-spam on/off.
     #[serde(default)]
@@ -194,7 +195,8 @@ const RULE_ACTIONS: &[&str] = &["warn", "timeout", "kick", "ban", "none"];
 /// Body of rule creation.
 #[derive(Debug, Deserialize)]
 pub struct RuleBody {
-    /// Guild scope.
+    /// Guild scope (snowflake: string or number).
+    #[serde(deserialize_with = "super::i64_flex")]
     pub guild_id: i64,
     /// `word` or `invite`.
     pub rule_type: String,
